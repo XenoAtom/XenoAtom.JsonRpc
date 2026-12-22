@@ -21,7 +21,15 @@ public interface IJsonRpcTransport : IAsyncDisposable
     /// </summary>
     /// <param name="message">The message. It is valid until the returned task ends. The transport does not dispose its attachments: when they go to another process or to the other side of a pair, they are copied.</param>
     /// <param name="cancellationToken">Cancelled when the connection ends.</param>
-    /// <returns>A task that ends when the message is on its way. An exception ends the connection.</returns>
+    /// <returns>A task that ends when the message is on its way. After an exception the connection sends nothing more and ends.</returns>
+    /// <exception cref="JsonRpcException">
+    /// With <see cref="JsonRpcException.MayHaveRun"/> <see langword="false"/>: the message has certainly not left, not even a part of it, for example because the other side has closed. A call in this message goes to the next connection.
+    /// After any other exception, the other side may have received the message.
+    /// </exception>
+    /// <remarks>
+    /// After an exception the connection still calls <see cref="ReceiveAsync"/>, until it ends or one second is over, and disposes the transport then. The other side has often closed before, and its last answers and its reason are still to be read.
+    /// So a transport must still return what it has already received after sending has failed.
+    /// </remarks>
     ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken);
 
     /// <summary>

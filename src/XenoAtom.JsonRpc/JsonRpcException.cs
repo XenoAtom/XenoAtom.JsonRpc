@@ -25,10 +25,10 @@ public sealed class JsonRpcException(int code, string message, Exception? inner 
     public string? Reference { get; init; }
 
     /// <summary>
-    /// Gets whether the service may have run the call, with <see cref="JsonRpcErrorCodes.Unavailable"/> and <see cref="JsonRpcErrorCodes.DeadlineExceeded"/>. When it is <see langword="false"/>, the call never left.
+    /// Gets whether the service may have run the call, with <see cref="JsonRpcErrorCodes.Unavailable"/>, <see cref="JsonRpcErrorCodes.DeadlineExceeded"/> and the reason with which the other side closed the connection. When it is <see langword="false"/>, the call has certainly not run.
     /// </summary>
     public bool MayHaveRun { get; init; }
 
     /// <summary>Whether a client made this exception from the answer or the end of a connection. See the remarks of the class.</summary>
-    internal bool IsFromClient { get; init; }
+    internal bool IsFromClient { get; set; }
 }

@@ -16,87 +16,158 @@ namespace XenoAtom.JsonRpc.Generated;
 /// </remarks>
 public static class JsonRpcTypes
 {
+    // Before the properties below, which use it.
+    private static readonly JsonSerializerOptions s_simple = CreateOptions(new SimpleTypes());
+
     /// <summary>Makes the settings for parameters.</summary>
     /// <param name="context">The context of the contract. Its own settings are kept.</param>
     /// <param name="attachments">The converters of the attachments that the types contain.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
-    public static JsonSerializerOptions ForRequests(JsonSerializerContext context, params JsonConverter[] attachments) => throw new NotImplementedException();
+    public static JsonSerializerOptions ForRequests(JsonSerializerContext context, params JsonConverter[] attachments) => CreateOptions(context, attachments, JsonUnmappedMemberHandling.Disallow);
 
     /// <summary>Makes the settings for results and the values of streams.</summary>
     /// <param name="context">The context of the contract. Its own settings are kept.</param>
     /// <param name="attachments">The converters of the attachments that the types contain.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
-    public static JsonSerializerOptions ForAnswers(JsonSerializerContext context, params JsonConverter[] attachments) => throw new NotImplementedException();
+    public static JsonSerializerOptions ForAnswers(JsonSerializerContext context, params JsonConverter[] attachments) => CreateOptions(context, attachments, JsonUnmappedMemberHandling.Skip);
 
     /// <summary>Gets how a type is read and written.</summary>
     /// <typeparam name="T">The type. The context of the settings has a <see cref="JsonSerializableAttribute"/> for it.</typeparam>
     /// <param name="options">The settings.</param>
     /// <returns>The type.</returns>
-    public static JsonTypeInfo<T> Get<T>(JsonSerializerOptions options) => throw new NotImplementedException();
+    public static JsonTypeInfo<T> Get<T>(JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return (JsonTypeInfo<T>)options.GetTypeInfo(typeof(T));
+    }
 
     /// <summary>Gets how an attachment is read and written that is a parameter, a result or a value of a stream itself.</summary>
     /// <typeparam name="T">The type of the attachment.</typeparam>
     /// <param name="converter">Its converter.</param>
     /// <returns>The type.</returns>
-    public static JsonTypeInfo<T> Attachment<T>(JsonConverter<T> converter) => throw new NotImplementedException();
+    public static JsonTypeInfo<T> Attachment<T>(JsonConverter<T> converter)
+    {
+        ArgumentNullException.ThrowIfNull(converter);
+        return Get<T>(CreateOptions(new AttachmentResolver<T>(converter)));
+    }
 
     /// <summary>Gets how the value type <typeparamref name="T"/> is read and written when it can be <see langword="null"/>.</summary>
     /// <typeparam name="T">The value type.</typeparam>
     /// <param name="type">How the value itself is read and written.</param>
     /// <returns>The type.</returns>
-    public static JsonTypeInfo<T?> Nullable<T>(JsonTypeInfo<T> type) where T : struct => throw new NotImplementedException();
+    public static JsonTypeInfo<T?> Nullable<T>(JsonTypeInfo<T> type) where T : struct
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        return JsonMetadataServices.CreateValueInfo<T?>(type.Options, JsonMetadataServices.GetNullableConverter(type));
+    }
 
     /// <summary>Gets how <see cref="bool"/> is read and written.</summary>
-    public static JsonTypeInfo<bool> Boolean => throw new NotImplementedException();
+    public static JsonTypeInfo<bool> Boolean { get; } = Get<bool>(s_simple);
 
     /// <summary>Gets how <see cref="byte"/> is read and written.</summary>
-    public static JsonTypeInfo<byte> Byte => throw new NotImplementedException();
+    public static JsonTypeInfo<byte> Byte { get; } = Get<byte>(s_simple);
 
     /// <summary>Gets how <see cref="sbyte"/> is read and written.</summary>
-    public static JsonTypeInfo<sbyte> SByte => throw new NotImplementedException();
+    public static JsonTypeInfo<sbyte> SByte { get; } = Get<sbyte>(s_simple);
 
     /// <summary>Gets how <see cref="short"/> is read and written.</summary>
-    public static JsonTypeInfo<short> Int16 => throw new NotImplementedException();
+    public static JsonTypeInfo<short> Int16 { get; } = Get<short>(s_simple);
 
     /// <summary>Gets how <see cref="ushort"/> is read and written.</summary>
-    public static JsonTypeInfo<ushort> UInt16 => throw new NotImplementedException();
+    public static JsonTypeInfo<ushort> UInt16 { get; } = Get<ushort>(s_simple);
 
     /// <summary>Gets how <see cref="int"/> is read and written.</summary>
-    public static JsonTypeInfo<int> Int32 => throw new NotImplementedException();
+    public static JsonTypeInfo<int> Int32 { get; } = Get<int>(s_simple);
 
     /// <summary>Gets how <see cref="uint"/> is read and written.</summary>
-    public static JsonTypeInfo<uint> UInt32 => throw new NotImplementedException();
+    public static JsonTypeInfo<uint> UInt32 { get; } = Get<uint>(s_simple);
 
     /// <summary>Gets how <see cref="long"/> is read and written.</summary>
-    public static JsonTypeInfo<long> Int64 => throw new NotImplementedException();
+    public static JsonTypeInfo<long> Int64 { get; } = Get<long>(s_simple);
 
     /// <summary>Gets how <see cref="ulong"/> is read and written.</summary>
-    public static JsonTypeInfo<ulong> UInt64 => throw new NotImplementedException();
+    public static JsonTypeInfo<ulong> UInt64 { get; } = Get<ulong>(s_simple);
 
     /// <summary>Gets how <see cref="float"/> is read and written.</summary>
-    public static JsonTypeInfo<float> Single => throw new NotImplementedException();
+    public static JsonTypeInfo<float> Single { get; } = Get<float>(s_simple);
 
     /// <summary>Gets how <see cref="double"/> is read and written.</summary>
-    public static JsonTypeInfo<double> Double => throw new NotImplementedException();
+    public static JsonTypeInfo<double> Double { get; } = Get<double>(s_simple);
 
     /// <summary>Gets how <see cref="decimal"/> is read and written.</summary>
-    public static JsonTypeInfo<decimal> Decimal => throw new NotImplementedException();
+    public static JsonTypeInfo<decimal> Decimal { get; } = Get<decimal>(s_simple);
 
     /// <summary>Gets how <see cref="string"/> is read and written.</summary>
-    public static JsonTypeInfo<string> String => throw new NotImplementedException();
+    public static JsonTypeInfo<string> String { get; } = Get<string>(s_simple);
 
     /// <summary>Gets how <see cref="System.Guid"/> is read and written.</summary>
-    public static JsonTypeInfo<Guid> Guid => throw new NotImplementedException();
+    public static JsonTypeInfo<Guid> Guid { get; } = Get<Guid>(s_simple);
 
     /// <summary>Gets how <see cref="System.DateTime"/> is read and written.</summary>
-    public static JsonTypeInfo<DateTime> DateTime => throw new NotImplementedException();
+    public static JsonTypeInfo<DateTime> DateTime { get; } = Get<DateTime>(s_simple);
 
     /// <summary>Gets how <see cref="System.DateTimeOffset"/> is read and written.</summary>
-    public static JsonTypeInfo<DateTimeOffset> DateTimeOffset => throw new NotImplementedException();
+    public static JsonTypeInfo<DateTimeOffset> DateTimeOffset { get; } = Get<DateTimeOffset>(s_simple);
 
     /// <summary>Gets how <see cref="System.TimeSpan"/> is read and written.</summary>
-    public static JsonTypeInfo<TimeSpan> TimeSpan => throw new NotImplementedException();
+    public static JsonTypeInfo<TimeSpan> TimeSpan { get; } = Get<TimeSpan>(s_simple);
 
     /// <summary>Gets how <c>byte[]</c>, in Base64 is read and written.</summary>
-    public static JsonTypeInfo<byte[]> Bytes => throw new NotImplementedException();
+    public static JsonTypeInfo<byte[]> Bytes { get; } = Get<byte[]>(s_simple);
+
+    private static JsonSerializerOptions CreateOptions(IJsonTypeInfoResolver resolver)
+    {
+        var options = new JsonSerializerOptions { TypeInfoResolver = resolver };
+        options.MakeReadOnly();
+        return options;
+    }
+
+    private static JsonSerializerOptions CreateOptions(JsonSerializerContext context, JsonConverter[] attachments, JsonUnmappedMemberHandling unknownMembers)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(attachments);
+        var options = new JsonSerializerOptions(context.Options)
+        {
+            TypeInfoResolver = context,
+            UnmappedMemberHandling = unknownMembers,
+            RespectNullableAnnotations = true,
+            RespectRequiredConstructorParameters = true,
+            AllowDuplicateProperties = false,
+        };
+        foreach (var attachment in attachments) options.Converters.Add(attachment);
+        options.MakeReadOnly();
+        return options;
+    }
+
+    /// <summary>Knows the types that need no context.</summary>
+    private sealed class SimpleTypes : IJsonTypeInfoResolver
+    {
+        public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options)
+        {
+            if (type == typeof(bool)) return JsonMetadataServices.CreateValueInfo<bool>(options, JsonMetadataServices.BooleanConverter);
+            if (type == typeof(byte)) return JsonMetadataServices.CreateValueInfo<byte>(options, JsonMetadataServices.ByteConverter);
+            if (type == typeof(sbyte)) return JsonMetadataServices.CreateValueInfo<sbyte>(options, JsonMetadataServices.SByteConverter);
+            if (type == typeof(short)) return JsonMetadataServices.CreateValueInfo<short>(options, JsonMetadataServices.Int16Converter);
+            if (type == typeof(ushort)) return JsonMetadataServices.CreateValueInfo<ushort>(options, JsonMetadataServices.UInt16Converter);
+            if (type == typeof(int)) return JsonMetadataServices.CreateValueInfo<int>(options, JsonMetadataServices.Int32Converter);
+            if (type == typeof(uint)) return JsonMetadataServices.CreateValueInfo<uint>(options, JsonMetadataServices.UInt32Converter);
+            if (type == typeof(long)) return JsonMetadataServices.CreateValueInfo<long>(options, JsonMetadataServices.Int64Converter);
+            if (type == typeof(ulong)) return JsonMetadataServices.CreateValueInfo<ulong>(options, JsonMetadataServices.UInt64Converter);
+            if (type == typeof(float)) return JsonMetadataServices.CreateValueInfo<float>(options, JsonMetadataServices.SingleConverter);
+            if (type == typeof(double)) return JsonMetadataServices.CreateValueInfo<double>(options, JsonMetadataServices.DoubleConverter);
+            if (type == typeof(decimal)) return JsonMetadataServices.CreateValueInfo<decimal>(options, JsonMetadataServices.DecimalConverter);
+            if (type == typeof(string)) return JsonMetadataServices.CreateValueInfo<string>(options, JsonMetadataServices.StringConverter);
+            if (type == typeof(Guid)) return JsonMetadataServices.CreateValueInfo<Guid>(options, JsonMetadataServices.GuidConverter);
+            if (type == typeof(DateTime)) return JsonMetadataServices.CreateValueInfo<DateTime>(options, JsonMetadataServices.DateTimeConverter);
+            if (type == typeof(DateTimeOffset)) return JsonMetadataServices.CreateValueInfo<DateTimeOffset>(options, JsonMetadataServices.DateTimeOffsetConverter);
+            if (type == typeof(TimeSpan)) return JsonMetadataServices.CreateValueInfo<TimeSpan>(options, JsonMetadataServices.TimeSpanConverter);
+            if (type == typeof(byte[])) return JsonMetadataServices.CreateValueInfo<byte[]>(options, JsonMetadataServices.ByteArrayConverter);
+            return null;
+        }
+    }
+
+    private sealed class AttachmentResolver<T>(JsonConverter<T> converter) : IJsonTypeInfoResolver
+    {
+        public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) => type == typeof(T) ? JsonMetadataServices.CreateValueInfo<T>(options, converter) : null;
+    }
 }

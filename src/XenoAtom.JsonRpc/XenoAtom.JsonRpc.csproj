@@ -56,6 +56,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.JsonRpc.Benchmarks" />
     <InternalsVisibleTo Include="XenoAtom.JsonRpc.Tests" />
   </ItemGroup>
 </Project>
