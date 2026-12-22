@@ -20,13 +20,13 @@ public static class JsonRpcTypes
     private static readonly JsonSerializerOptions s_simple = CreateOptions(new SimpleTypes());
 
     /// <summary>Makes the settings for parameters.</summary>
-    /// <param name="context">The context of the contract. Its own settings are kept.</param>
+    /// <param name="context">The context of the contract. Only its settings that the source generator allows have an effect: the others must not change the messages.</param>
     /// <param name="attachments">The converters of the attachments that the types contain.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
     public static JsonSerializerOptions ForRequests(JsonSerializerContext context, params JsonConverter[] attachments) => CreateOptions(context, attachments, JsonUnmappedMemberHandling.Disallow);
 
     /// <summary>Makes the settings for results and the values of streams.</summary>
-    /// <param name="context">The context of the contract. Its own settings are kept.</param>
+    /// <param name="context">The context of the contract. Only its settings that the source generator allows have an effect: the others must not change the messages.</param>
     /// <param name="attachments">The converters of the attachments that the types contain.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
     public static JsonSerializerOptions ForAnswers(JsonSerializerContext context, params JsonConverter[] attachments) => CreateOptions(context, attachments, JsonUnmappedMemberHandling.Skip);
@@ -129,10 +129,16 @@ public static class JsonRpcTypes
         var options = new JsonSerializerOptions(context.Options)
         {
             TypeInfoResolver = context,
+            // ContextChecker of the source generator accepts these settings in a context, because they are set here.
             UnmappedMemberHandling = unknownMembers,
             RespectNullableAnnotations = true,
             RespectRequiredConstructorParameters = true,
             AllowDuplicateProperties = false,
+            // JsonSerializerDefaults.Web would accept "5" for a number, and names in another case.
+            NumberHandling = JsonNumberHandling.Strict,
+            PropertyNameCaseInsensitive = false,
+            // The members of a JSON object have no order, so the discriminator of a derived type can come last. Types without one are read as before.
+            AllowOutOfOrderMetadataProperties = true,
         };
         foreach (var attachment in attachments) options.Converters.Add(attachment);
         options.MakeReadOnly();
