@@ -20,7 +20,7 @@ internal ref struct StreamAnswer
 
     internal bool IsFinished;
 
-    /// <summary>Whether the answer is an object whose members have the right types.</summary>
+    /// <summary>Whether the answer is an object whose members have the right types. An object that has only other members is the result of a method without a stream.</summary>
     internal bool IsValid;
 
     /// <summary>Finds the members.</summary>
@@ -30,11 +30,15 @@ internal ref struct StreamAnswer
         var answer = new StreamAnswer { IsValid = true };
         var reader = ErrorReader.CreateReader(json);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return default;
+        var isKnown = false;
+        var isEmpty = true;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
             var isToken = Utf8Text.EqualsText(ref reader, "token"u8);
             var isValues = Utf8Text.EqualsText(ref reader, "values"u8);
             var isFinished = Utf8Text.EqualsText(ref reader, "finished"u8);
+            isKnown |= isToken || isValues || isFinished;
+            isEmpty = false;
             reader.Read();
             var type = reader.TokenType;
             var start = (int)reader.TokenStartIndex;
@@ -57,6 +61,7 @@ internal ref struct StreamAnswer
                 answer.IsValid &= type is JsonTokenType.True or JsonTokenType.False;
             }
         }
+        answer.IsValid &= isKnown || isEmpty;
         if (answer.IsFinished) answer.Token = default;
         return answer;
     }

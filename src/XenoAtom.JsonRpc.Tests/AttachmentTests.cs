@@ -143,7 +143,7 @@ public sealed class AttachmentTests
         // The connection goes on, also after more attachments than the contract allows.
         var next = client.OpenAsync(folder, default);
         await two.SendAsync(Message("""{"jsonrpc":"2.0","id":3,"result":[]}""", "a", "b", "c", "d"), default);
-        await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, next);
+        Assert.AreEqual("The answer of test.files/open has 4 attachments, but the client can take only 3.", (await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, next)).Message);
         await connection.CloseAsync();
     }
 
