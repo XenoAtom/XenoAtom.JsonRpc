@@ -38,3 +38,5 @@ jobs:
         working-directory: src
       - name: HelloRpc with NativeAOT
         run: dotnet publish -c Release -r linux-x64 -o out samples/HelloRpc && ./out/HelloRpc
+      - name: Package in a project of a user
+        run: dotnet run eng/PackageTest.cs
