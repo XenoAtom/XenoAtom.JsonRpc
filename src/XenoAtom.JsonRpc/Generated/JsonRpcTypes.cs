@@ -115,6 +115,9 @@ public static class JsonRpcTypes
     /// <summary>Gets how <c>byte[]</c>, in Base64 is read and written.</summary>
     public static JsonTypeInfo<byte[]> Bytes { get; } = Get<byte[]>(s_simple);
 
+    /// <summary>Gets how the answer of <see cref="DiscoverMethod"/> is written.</summary>
+    internal static JsonTypeInfo<JsonElement> JsonElement { get; } = Get<JsonElement>(s_simple);
+
     private static JsonSerializerOptions CreateOptions(IJsonTypeInfoResolver resolver)
     {
         var options = new JsonSerializerOptions { TypeInfoResolver = resolver };
@@ -168,6 +171,7 @@ public static class JsonRpcTypes
             if (type == typeof(DateTimeOffset)) return JsonMetadataServices.CreateValueInfo<DateTimeOffset>(options, JsonMetadataServices.DateTimeOffsetConverter);
             if (type == typeof(TimeSpan)) return JsonMetadataServices.CreateValueInfo<TimeSpan>(options, JsonMetadataServices.TimeSpanConverter);
             if (type == typeof(byte[])) return JsonMetadataServices.CreateValueInfo<byte[]>(options, JsonMetadataServices.ByteArrayConverter);
+            if (type == typeof(JsonElement)) return JsonMetadataServices.CreateValueInfo<JsonElement>(options, JsonMetadataServices.JsonElementConverter);
             return null;
         }
     }

@@ -112,7 +112,7 @@ public sealed partial class OpenRpcTests
         return OpenRpcWriter.Write((ContractModel)result.TrackedSteps[JsonRpcGenerator.ContractStep].Single().Outputs.Single().Value);
     }
 
-    private static JsonElement Parse(string json)
+    internal static JsonElement Parse(string json)
     {
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
         return document.RootElement.Clone();
@@ -127,8 +127,10 @@ public sealed partial class OpenRpcTests
 
     private static JsonElement Parameter(string method, string name) => Get(Method(method), "params", name, "schema");
 
-    private static void AssertJson(string expected, JsonElement actual) =>
-        Assert.IsTrue(JsonElement.DeepEquals(Parse(expected), actual), $"Expected: {expected}\nActual: {actual.GetRawText()}");
+    internal static void AssertJson(string expected, JsonElement actual) => AssertSame(Parse(expected), actual);
+
+    internal static void AssertSame(JsonElement expected, JsonElement actual) =>
+        Assert.IsTrue(JsonElement.DeepEquals(expected, actual), $"Expected: {expected.GetRawText()}\nActual: {actual.GetRawText()}");
 
     private static JsonElement ReadResource(string name)
     {
@@ -138,7 +140,7 @@ public sealed partial class OpenRpcTests
     }
 
     /// <summary>The schema of OpenRPC 1.4 (https://github.com/open-rpc/spec, spec/1.4/schema.json) and the one of JSON Schema that it uses (https://meta.json-schema.tools).</summary>
-    private static SchemaValidator CreateOpenRpcValidator() =>
+    internal static SchemaValidator CreateOpenRpcValidator() =>
         new(ReadResource("openrpc-1.4.json"), new Dictionary<string, JsonElement> { ["https://meta.json-schema.tools"] = ReadResource("json-schema-draft-07.json") });
 
     [TestMethod]

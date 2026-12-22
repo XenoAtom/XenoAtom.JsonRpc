@@ -114,6 +114,10 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     /// </summary>
     /// <typeparam name="T">The interface with the <see cref="JsonRpcContractAttribute"/>.</typeparam>
     /// <param name="service">The object that does the work. Several connections can share it.</param>
+    /// <remarks>
+    /// The other side can then also call <c>rpc.discover</c>, which returns <see cref="JsonRpcContractInfo.Description"/>. It needs no permission, because a description contains no data of the service.
+    /// Its optional parameter <c>contract</c> is the name before the slash of the methods, for example <c>sample.clock.v2</c>. Without it, several contracts are merged into one document.
+    /// </remarks>
     /// <exception cref="InvalidOperationException">The connection has started, it already serves this contract, or the interface has no generated code.</exception>
     public void Serve<T>(T service) where T : class
     {
@@ -128,6 +132,13 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
                 if (_methods.ContainsKey(method.NameUtf8)) throw new InvalidOperationException($"The connection already serves the method {method.Name}.");
             }
             for (var i = 0; i < methods.Count; i++) _methods.Add(methods[i].NameUtf8, new ServedMethod<T>(contract, i, service));
+
+            if (_discover is null)
+            {
+                _discover = new DiscoverMethod();
+                _methods.Add(_discover.Method.NameUtf8, _discover);
+            }
+            _discover.Add(contract);
         }
     }
 
