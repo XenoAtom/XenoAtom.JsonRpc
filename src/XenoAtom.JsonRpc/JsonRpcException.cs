@@ -30,5 +30,5 @@ public sealed class JsonRpcException(int code, string message, Exception? inner 
     public bool MayHaveRun { get; init; }
 
     /// <summary>Whether a client made this exception from the answer or the end of a connection. See the remarks of the class.</summary>
-    internal bool IsFromClient { get; init; }
+    internal bool IsFromClient { get; set; }
 }
