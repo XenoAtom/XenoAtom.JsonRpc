@@ -76,6 +76,26 @@ public sealed class DiagnosticTests
             """);
     }
 
+    /// <summary>Their descriptions would have the same file name, on Windows also when only upper and lower case differ.</summary>
+    [TestMethod]
+    [DataRow("sample.clock", 2, "sample.clock", 2)]
+    [DataRow("sample.clock", 1, "Sample.Clock", 1)]
+    [DataRow("sample.clock", 2, "sample.clock.v2", 1)]
+    public void ContractsWithTheSameName(string name, int version, string otherName, int otherVersion)
+    {
+        var messages = GeneratorHost.ExpectErrors(
+            $$"""namespace A { [JsonRpcContract("{{name}}", {{version}})] public interface {|JRPC002:IFirst|} { Task SetAsync({{Token}}); } }""",
+            $$"""public static class Outer { [JsonRpcContract("{{otherName}}", {{otherVersion}})] internal interface {|JRPC002:@event|} { } }""");
+
+        Assert.Contains(version == 1 ? $"'{name}'" : $"'{name}.v{version}'", messages[0]);
+    }
+
+    [TestMethod]
+    public void VersionsOfAContractAreSeveralContracts()
+    {
+        Assert.HasCount(2, GeneratorHost.GenerateValid(GeneratorHost.Compile("""[JsonRpcContract("sample.clock", 1)] public interface IOne { } [JsonRpcContract("sample.clock", 2)] public interface ITwo { }""")));
+    }
+
     [TestMethod]
     public void WhatIsNotPossibleInAContract()
     {

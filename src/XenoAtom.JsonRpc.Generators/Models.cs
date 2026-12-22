@@ -24,6 +24,9 @@ internal sealed record ContractModel
     /// <summary>The name of the contract, for example <c>sample.clock</c>.</summary>
     public string Name { get; init; } = "";
 
+    /// <summary>The first part of the names of its methods, with the version from 2 on: <c>sample.clock.v2</c>.</summary>
+    public string WireName { get; init; } = "";
+
     public int Version { get; init; }
 
     public int Minor { get; init; }
@@ -39,7 +42,7 @@ internal sealed record ContractModel
     /// <summary>The methods, in the order of the interface.</summary>
     public EquatableArray<MethodModel> Methods { get; init; }
 
-    /// <summary>The enums, objects and attachments that the methods use, also inside of other types, sorted by name.</summary>
+    /// <summary>The enums, objects and attachments that the methods use, also inside of other types, sorted by <see cref="TypeDefinition.Code"/>.</summary>
     public EquatableArray<TypeDefinition> Types { get; init; }
 }
 
@@ -101,7 +104,7 @@ internal sealed record ArgumentModel(string Name, string Json);
 internal sealed record ParameterModel(string Name, TypeReference Type, DefaultValue? Default, string Documentation);
 
 /// <param name="Code">The value in C#.</param>
-/// <param name="Json">The value in JSON, or null when JSON has no text for it, for example for <c>double.NaN</c>.</param>
+/// <param name="Json">The value in JSON, or null for NaN and infinity, which JSON does not have.</param>
 internal sealed record DefaultValue(string Code, string? Json);
 
 /// <summary>
@@ -188,6 +191,9 @@ internal sealed record TypeDefinition
 
     /// <summary>Whether an enum has <c>[Flags]</c>. Its JSON can then be a list of names with <c>, </c> between them.</summary>
     public bool IsFlags { get; init; }
+
+    /// <summary>Whether a value of an enum is 0. Without it, the JSON of an enum with <c>[Flags]</c> can be the number 0.</summary>
+    public bool HasZero { get; init; }
 
     /// <summary>The JSON name of the member that says which one of <see cref="DerivedTypes"/> an object is, or null.</summary>
     public string? Discriminator { get; init; }

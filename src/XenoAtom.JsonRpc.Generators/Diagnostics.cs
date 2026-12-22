@@ -16,6 +16,7 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidVersion = Error("JRPC001", "Invalid version", "The version {0}.{1} of the contract '{2}' is not valid: the major version starts with 1, the minor version with 0");
     public static readonly DiagnosticDescriptor UnreadableAttribute = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' needs a parameter '{1}': the generator cannot find the value otherwise");
     public static readonly DiagnosticDescriptor DuplicateMethod = Error("JRPC002", "Two methods with the same name", "The contract has more than one method with the name '{0}'");
+    public static readonly DiagnosticDescriptor DuplicateContract = Error("JRPC002", "Two contracts with the same name", "The project has more than one contract with the name '{0}' and this version. Upper and lower case make no difference, because each contract has a file with its description");
     public static readonly DiagnosticDescriptor InvalidContract = Error("JRPC003", "Interface that cannot be a contract", "'{0}' cannot be a contract: {1}");
     public static readonly DiagnosticDescriptor UnsupportedMember = Error("JRPC003", "Not possible in a contract", "'{0}' is not possible in a contract: {1}");
     public static readonly DiagnosticDescriptor CancellationToken = Error("JRPC004", "CancellationToken expected", "The last parameter of '{0}' must be a CancellationToken, and no other one can be");

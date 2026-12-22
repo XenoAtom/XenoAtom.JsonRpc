@@ -86,6 +86,7 @@ internal sealed class ContractParser
             InterfaceName = _contract.Name,
             FileName = code.Replace("global::", "").Replace("@", "") + ".g.cs",
             Name = _name,
+            WireName = _wireName,
             Version = _version,
             Minor = _minor,
             MaxAttachments = _maxAttachments,
