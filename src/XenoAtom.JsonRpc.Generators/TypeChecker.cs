@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace XenoAtom.JsonRpc.Generators;
 
@@ -22,6 +24,9 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     private const int IgnoreWhenReading = 5;
 
     private static readonly SymbolDisplayFormat s_code = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>Whether the generator of <c>System.Text.Json</c> sets each init property, also when its member is missing.</summary>
+    private readonly bool _losesInitialValues = compilation.GetTypeByMetadataName("System.Text.Json.JsonSerializer")?.ContainingAssembly.Identity.Version.Major < 11;
 
     private readonly AttachmentTable _attachments = AttachmentTable.Get(compilation);
     private readonly Dictionary<string, TypeDefinition> _definitions = new(StringComparer.Ordinal);
@@ -85,6 +90,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         if (type.TypeKind == TypeKind.Error) return Fail("it does not exist, or another source generator writes it, and a generator cannot see the types of another one");
         if (type.SpecialType is SpecialType.System_Object or SpecialType.System_IntPtr or SpecialType.System_UIntPtr || type.IsRefLikeType || type is not INamedTypeSymbol named)
             return Fail("object, dynamic, pointers, native integers, ref structs and type parameters have no fixed JSON");
+        if (IsUnion(named)) return Fail("a union is not possible, use an abstract record with a [JsonDerivedType] for each type that it can be");
         if (named.TypeKind == TypeKind.Enum)
         {
             if (_known.Add(named)) AddEnum(named);
@@ -140,6 +146,11 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         while (current is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: false }) current = current.ContainingNamespace;
         return current is { IsGlobalNamespace: false, Name: "System" };
     }
+
+    /// <summary>Gets whether a type is a union of C# 15, or one written by hand. The compiler gives it both, and a property <c>Value</c> that nobody wrote.</summary>
+    private static bool IsUnion(INamedTypeSymbol type) =>
+        type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System.Runtime.CompilerServices", "UnionAttribute")) ||
+        type.AllInterfaces.Any(static item => Attributes.Is(item, "System.Runtime.CompilerServices", "IUnion"));
 
     private static TypeShape? GetSimpleShape(ITypeSymbol type) => type.SpecialType switch
     {
@@ -307,6 +318,8 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         if (property.GetMethod?.DeclaredAccessibility != Accessibility.Public) Report(property, property.Type, $"the property '{property.Name}' needs a public getter, or a [JsonIgnore]");
         if (constructor is not null && parameter is null && property.SetMethod?.DeclaredAccessibility != Accessibility.Public)
             Report(property, property.Type, $"the property '{property.Name}' has no public setter and is not a parameter of the constructor, so its value gets lost: add one of them, or a [JsonIgnore]");
+        if (_losesInitialValues && constructor is not null && parameter is null && !isRequired && property.SetMethod is { IsInitOnly: true } && HasInitialValue(property))
+            Report(property, property.Type, $"System.Text.Json before .NET 11 ignores the initial value of the init property '{property.Name}' when the member is missing: use set, or a constructor parameter with a default value");
         if (Check(property.Type, property) is not { } type) return null;
         return new PropertyModel
         {
@@ -315,6 +328,21 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             CanBeOmitted = canBeOmitted,
             DefaultJson = parameter is { HasExplicitDefaultValue: true } ? Literals.GetDefault(parameter, type).Json : null,
         };
+    }
+
+    /// <summary>Gets whether a property has an initial value in the source. One of a compiled assembly does not show it.</summary>
+    private bool HasInitialValue(IPropertySymbol property)
+    {
+        foreach (var reference in property.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax(cancellationToken) is not PropertyDeclarationSyntax { Initializer.Value: var value }) continue;
+
+            // "= null!" and "= default!" only calm the compiler: a missing member gives the same value
+            while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression) value = suppression.Operand;
+            return value.Kind() is not (SyntaxKind.NullLiteralExpression or SyntaxKind.DefaultLiteralExpression);
+        }
+
+        return false;
     }
 
     /// <summary>

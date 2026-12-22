@@ -185,6 +185,48 @@ public sealed class TypeTests
             """);
     }
 
+    /// <summary>What the compiler makes of <c>public union Pet(Cat, Dog);</c>. These tests use a compiler without unions.</summary>
+    [TestMethod]
+    [DataRow("[System.Runtime.CompilerServices.Union] public struct Pet : System.Runtime.CompilerServices.IUnion { public Pet(Cat value) { Value = value; } public Pet(Dog value) { Value = value; } public object? Value { get; } }")]
+    [DataRow("[System.Runtime.CompilerServices.Union] public class Pet { public Pet(Cat value) { Value = value; } public Pet(Dog value) { Value = value; } public object? Value { get; } }")]
+    public void Unions(string union)
+    {
+        var types = " public sealed record Cat(string Name); public sealed record Dog(string Name, int Age); " + union;
+
+        Assert.Contains("a union is not possible, use an abstract record with a [JsonDerivedType]", ExpectError("public sealed class Request { public Pet {|JRPC005:Pet|} { get; set; } = default!; }" + types));
+        Assert.Contains("a union is not possible", ExpectError("public sealed class Request { public Pet? {|JRPC005:Pet|} { get; set; } }" + types));
+    }
+
+    [TestMethod]
+    [DataRow("public int Size { get; init; } = 5;", true)]
+    [DataRow("public string? Text { get; init; } = \"a\";", true)]
+    [DataRow("public int[] Items { get; init; } = [];", true)]
+    [DataRow("public string Text { get; init; } = null!;", false)]
+    [DataRow("public string Text { get; init; } = default!;", false)]
+    [DataRow("public int Size { get; init; }", false)]
+    [DataRow("public int Size { get; set; } = 5;", false)]
+    [DataRow("public required int Size { get; init; } = 5;", false)]
+    [DataRow("[JsonRequired] public int Size { get; init; } = 5;", false)]
+    public void InitialValueOfAnInitProperty(string property, bool isError)
+    {
+        // From .NET 11 on, System.Text.Json keeps the initial value
+        var source = Contract($$"""public sealed class Request { {{property}} }""");
+        GeneratorHost.GenerateValid(GeneratorHost.Compile(source));
+
+        var diagnostics = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics;
+
+        CollectionAssert.AreEqual(isError ? new[] { "JRPC005" } : [], diagnostics.Select(static diagnostic => diagnostic.Id).ToArray(), string.Join("\n", diagnostics));
+        if (isError) Assert.Contains("use set, or a constructor parameter with a default value", diagnostics[0].GetMessage());
+    }
+
+    [TestMethod]
+    public void InitialValueOfAConstructorParameter()
+    {
+        var source = Contract("public sealed record Request(int Size = 5) { public int Size { get; init; } = Size; }");
+
+        Assert.IsEmpty(GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics);
+    }
+
     [TestMethod]
     [DataRow("[JsonDerivedType(typeof(Text), \"text\")] public class {|JRPC005:Part|}; public sealed class Text : Part;", "must be abstract")]
     [DataRow("[JsonDerivedType(typeof(Text))] public abstract class {|JRPC005:Part|}; public sealed class Text : Part;", "text or the number")]
