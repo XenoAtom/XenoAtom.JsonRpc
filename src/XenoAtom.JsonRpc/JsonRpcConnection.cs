@@ -200,6 +200,9 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             {
                 _isClosing = true;
                 _failure = failure;
+
+                // A service that waits for Completion must not pass it on as an error of its own.
+                failure?.IsFromClient = true;
                 _endReason = reason ?? failure;
                 _isReasonOfOtherSide = isReasonOfOtherSide;
             }
@@ -313,6 +316,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         ITimer? timer;
         lock (_gate)
         {
+            failure?.IsFromClient = true;
             _failure ??= failure;
             _isTransportClosed = true;
             timer = _timer;

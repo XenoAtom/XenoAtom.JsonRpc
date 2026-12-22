@@ -320,6 +320,16 @@ public sealed class CloseTests
     }
 
     [TestMethod]
+    public async Task FailureOfAConnectionDoesNotPassThroughAService()
+    {
+        var broken = new JsonRpcConnection(new TestTransport(_ => throw new JsonRpcException(9, "of the transport")));
+        broken.Start();
+        await broken.GetClient<IHandWritten>().LogAsync("a", null, default).AsTask().ContinueWith(_ => { }, TaskScheduler.Default);
+        var pair = new Pair(new HandWrittenService { SetTime = (_, _) => broken.Completion });
+        await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, pair.Client.SetTimeAsync(default, default));
+    }
+
+    [TestMethod]
     public async Task ClosingTwiceWaitsForTheSameEnd()
     {
         var gate = new TaskCompletionSource();
