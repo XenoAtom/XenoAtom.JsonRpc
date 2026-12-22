@@ -15,4 +15,16 @@
     <ProjectReference Include="..\XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" />
     <ProjectReference Include="..\XenoAtom.JsonRpc\XenoAtom.JsonRpc.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="HandWritten.generated.txt" LogicalName="HandWritten.generated.txt" />
+  </ItemGroup>
+
+  <!-- The tests compile with the generator of System.Text.Json and the reference assemblies that this SDK gives to every project. -->
+  <Target Name="AddJsonGeneratorPath" AfterTargets="ResolveTargetingPackAssets">
+    <ItemGroup>
+      <JsonGenerator Include="@(Analyzer)" Condition="'%(Filename)' == 'System.Text.Json.SourceGeneration'" />
+      <AssemblyMetadata Include="JsonGenerator" Value="@(JsonGenerator->'%(FullPath)')" />
+    </ItemGroup>
+  </Target>
 </Project>

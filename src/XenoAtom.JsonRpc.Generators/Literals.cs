@@ -1,0 +1,142 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Globalization;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace XenoAtom.JsonRpc.Generators;
+
+/// <summary>
+/// Writes constants in C# and in JSON.
+/// </summary>
+internal static class Literals
+{
+    /// <summary>Gets a text in C#, with quotes.</summary>
+    public static string ToCode(string text) => SymbolDisplay.FormatLiteral(text, quote: true);
+
+    /// <summary>Gets an integer, in C# and in JSON.</summary>
+    public static string ToText(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Gets a number in C# as a <see cref="double"/>.</summary>
+    public static string ToCode(double value)
+    {
+        if (double.IsNaN(value)) return "double.NaN";
+        if (double.IsPositiveInfinity(value)) return "double.PositiveInfinity";
+        if (double.IsNegativeInfinity(value)) return "double.NegativeInfinity";
+        return ToText(value) + "D";
+    }
+
+    /// <summary>Gets a text in JSON, with quotes.</summary>
+    public static string ToJson(string text)
+    {
+        var builder = new StringBuilder(text.Length + 2).Append('"');
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is '"' or '\\') builder.Append('\\').Append(c);
+            else if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) builder.Append(c).Append(text[++i]);
+            else if (c < ' ' || char.IsSurrogate(c)) builder.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            else builder.Append(c);
+        }
+
+        return builder.Append('"').ToString();
+    }
+
+    /// <summary>
+    /// Gets an argument of an attribute in JSON. An enum becomes the name of its value, and a type its name.
+    /// </summary>
+    public static string ToJson(TypedConstant constant)
+    {
+        if (constant.IsNull) return "null";
+        if (constant.Kind == TypedConstantKind.Array) return "[" + string.Join(",", constant.Values.Select(ToJson)) + "]";
+        if (constant.Kind == TypedConstantKind.Enum && constant.Type is INamedTypeSymbol type && FindField(type, constant.Value) is { } field) return ToJson(field.Name);
+        return constant.Value switch
+        {
+            string text => ToJson(text),
+            char c => ToJson(c.ToString()),
+            ITypeSymbol symbol => ToJson(symbol.ToDisplayString()),
+            { } value => ToJson(value) ?? ToJson(Convert.ToString(value, CultureInfo.InvariantCulture)),
+            null => "null",
+        };
+    }
+
+    /// <summary>
+    /// Gets the default value of a parameter, which can have any type that a contract allows.
+    /// </summary>
+    public static DefaultValue GetDefault(IParameterSymbol parameter, TypeReference type)
+    {
+        // The compiler gives null for null and for the default value of a struct.
+        if (parameter.ExplicitDefaultValue is not { } value) return type.CanBeNull ? new DefaultValue("null", "null") : new DefaultValue("default", GetDefaultJson(type.Shape));
+
+        if (type.Shape == TypeShape.Enum)
+        {
+            var symbol = parameter.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : parameter.Type;
+            var field = symbol is INamedTypeSymbol named ? FindField(named, value) : null;
+            return new DefaultValue($"({type.Code})({Convert.ToString(value, CultureInfo.InvariantCulture)})", field is null ? null : ToJson(Attributes.GetEnumJsonName(field)));
+        }
+
+        var code = value switch
+        {
+            string text => ToCode(text),
+            bool boolean => boolean ? "true" : "false",
+            float.NaN => "float.NaN",
+            float.PositiveInfinity => "float.PositiveInfinity",
+            float.NegativeInfinity => "float.NegativeInfinity",
+            float number => ToText(number) + "F",
+            double number => ToCode(number),
+            decimal number => number.ToString(CultureInfo.InvariantCulture) + "M",
+            uint number => number.ToString(CultureInfo.InvariantCulture) + "U",
+            long number => number.ToString(CultureInfo.InvariantCulture) + "L",
+            ulong number => number.ToString(CultureInfo.InvariantCulture) + "UL",
+            _ => Convert.ToString(value, CultureInfo.InvariantCulture),
+        };
+        return new DefaultValue(code, value is string s ? ToJson(s) : ToJson(value));
+    }
+
+    /// <summary>
+    /// Gets the field of an enum with a value.
+    /// </summary>
+    private static IFieldSymbol? FindField(INamedTypeSymbol type, object? value) =>
+        type.GetMembers().OfType<IFieldSymbol>().FirstOrDefault(field => field.HasConstantValue && Equals(field.ConstantValue, value));
+
+    /// <summary>
+    /// Gets a boolean or a number in JSON, or null when JSON has no text for it.
+    /// </summary>
+    private static string? ToJson(object value) => value switch
+    {
+        bool boolean => boolean ? "true" : "false",
+        float number => float.IsNaN(number) || float.IsInfinity(number) ? null : ToText(number),
+        double number => double.IsNaN(number) || double.IsInfinity(number) ? null : ToText(number),
+        byte or sbyte or short or ushort or int or uint or long or ulong or decimal => Convert.ToString(value, CultureInfo.InvariantCulture),
+        _ => null,
+    };
+
+    private static string? GetDefaultJson(TypeShape shape) => shape switch
+    {
+        TypeShape.Boolean => "false",
+        <= TypeShape.Decimal => "0",
+        TypeShape.Guid => "\"00000000-0000-0000-0000-000000000000\"",
+        TypeShape.DateTime => "\"0001-01-01T00:00:00\"",
+        TypeShape.DateTimeOffset => "\"0001-01-01T00:00:00+00:00\"",
+        TypeShape.TimeSpan => "\"00:00:00\"",
+        _ => null,
+    };
+
+    // The generator also runs on .NET Framework (in Visual Studio), where "R" can lose the last digit, and the sign of -0.
+    private static string ToText(double value)
+    {
+        if (value == 0) return 1 / value < 0 ? "-0" : "0";
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && parsed == value ? text : value.ToString("G17", CultureInfo.InvariantCulture);
+    }
+
+    private static string ToText(float value)
+    {
+        if (value == 0) return 1 / value < 0 ? "-0" : "0";
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        return float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && parsed == value ? text : value.ToString("G9", CultureInfo.InvariantCulture);
+    }
+}

@@ -1,0 +1,233 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+namespace XenoAtom.JsonRpc.Generators;
+
+// What the generator knows of a contract. The models hold only strings, numbers and arrays that compare by value, never symbols or syntax:
+// the compiler makes them again after each edit, and writes a file again only when they differ.
+
+/// <summary>
+/// A contract without errors.
+/// </summary>
+internal sealed record ContractModel
+{
+    /// <summary>The interface in C#, with <c>global::</c>.</summary>
+    public string Interface { get; init; } = "";
+
+    /// <summary>The name of the interface alone, for example <c>IClock</c>.</summary>
+    public string InterfaceName { get; init; } = "";
+
+    /// <summary>The name of the generated file.</summary>
+    public string FileName { get; init; } = "";
+
+    /// <summary>The name of the contract, for example <c>sample.clock</c>.</summary>
+    public string Name { get; init; } = "";
+
+    public int Version { get; init; }
+
+    public int Minor { get; init; }
+
+    public int MaxAttachments { get; init; }
+
+    /// <summary>The <c>JsonSerializerContext</c> in C#, with <c>global::</c>, or null when no type needs one.</summary>
+    public string? JsonContext { get; init; }
+
+    /// <summary>The text of its <c>summary</c>, or an empty text.</summary>
+    public string Documentation { get; init; } = "";
+
+    /// <summary>The methods, in the order of the interface.</summary>
+    public EquatableArray<MethodModel> Methods { get; init; }
+
+    /// <summary>The enums, objects and attachments that the methods use, also inside of other types, sorted by name.</summary>
+    public EquatableArray<TypeDefinition> Types { get; init; }
+}
+
+internal enum ReturnKind
+{
+    Task,
+    ValueTask,
+    TaskWithResult,
+    ValueTaskWithResult,
+    Stream,
+}
+
+internal sealed record MethodModel
+{
+    /// <summary>The name in C#, for example <c>SetTimeAsync</c>.</summary>
+    public string Name { get; init; } = "";
+
+    /// <summary>The name inside of the contract, for example <c>setTime</c>.</summary>
+    public string ShortWireName { get; init; } = "";
+
+    /// <summary>The full name on the wire, for example <c>sample.clock/setTime</c>.</summary>
+    public string WireName { get; init; } = "";
+
+    public ReturnKind Return { get; init; }
+
+    /// <summary>The type of the result, or of a value of the stream.</summary>
+    public TypeReference? Result { get; init; }
+
+    /// <summary>The parameters without the cancellation token.</summary>
+    public EquatableArray<ParameterModel> Parameters { get; init; }
+
+    public PermissionModel? Permission { get; init; }
+
+    public bool IsOneWay { get; init; }
+
+    public bool IsIdempotent { get; init; }
+
+    /// <summary>The time in seconds, or null for the one of the connection.</summary>
+    public double? Deadline { get; init; }
+
+    public string Documentation { get; init; } = "";
+
+    /// <summary>The text of <c>returns</c>.</summary>
+    public string ResultDocumentation { get; init; } = "";
+}
+
+/// <param name="Name">The full name, for example <c>sample.clock/set</c>.</param>
+/// <param name="Arguments">The other arguments of an attribute that derives from <c>[JsonRpcPermission]</c>.</param>
+internal sealed record PermissionModel(string Name, EquatableArray<ArgumentModel> Arguments);
+
+/// <param name="Name">The name of the constructor parameter in camelCase, or of the property.</param>
+/// <param name="Json">The value in JSON.</param>
+internal sealed record ArgumentModel(string Name, string Json);
+
+/// <param name="Name">The name in C#, without <c>@</c>, which is also the one on the wire.</param>
+/// <param name="Type">The type.</param>
+/// <param name="Default">The default value, which makes the parameter optional.</param>
+/// <param name="Documentation">The text of its <c>param</c>.</param>
+internal sealed record ParameterModel(string Name, TypeReference Type, DefaultValue? Default, string Documentation);
+
+/// <param name="Code">The value in C#.</param>
+/// <param name="Json">The value in JSON, or null when JSON has no text for it, for example for <c>double.NaN</c>.</param>
+internal sealed record DefaultValue(string Code, string? Json);
+
+/// <summary>
+/// How a type looks in JSON. The names of the simple ones are also those of the members of <c>JsonRpcTypes</c>.
+/// </summary>
+internal enum TypeShape
+{
+    Boolean,
+    Byte,
+    SByte,
+    Int16,
+    UInt16,
+    Int32,
+    UInt32,
+    Int64,
+    UInt64,
+    Single,
+    Double,
+    Decimal,
+    String,
+    Guid,
+    DateTime,
+    DateTimeOffset,
+    TimeSpan,
+    Bytes,
+
+    /// <summary>The last simple shape is <see cref="Bytes"/>. The others need a <c>JsonSerializerContext</c>, or a converter.</summary>
+    List,
+    Dictionary,
+    Enum,
+    Object,
+    Attachment,
+}
+
+/// <summary>
+/// The use of a type.
+/// </summary>
+/// <param name="Shape">How it looks in JSON.</param>
+/// <param name="Code">The type in C#, with <c>global::</c> and without <c>?</c> at its end. For an enum, an object and an attachment it is the <see cref="TypeDefinition.Code"/> of its definition.</param>
+/// <param name="IsValueType">Whether it is a struct in C#.</param>
+/// <param name="CanBeNull">Whether it can be null.</param>
+/// <param name="Element">The type of the values of a list or of a dictionary, whose keys are always text.</param>
+internal sealed record TypeReference(TypeShape Shape, string Code, bool IsValueType, bool CanBeNull, TypeReference? Element)
+{
+    public bool IsSimple => Shape <= TypeShape.Bytes;
+
+    /// <summary>The type in C#, with <c>?</c> when it can be null.</summary>
+    public string NullableCode => CanBeNull ? Code + "?" : Code;
+}
+
+/// <summary>
+/// Where a type is used.
+/// </summary>
+[Flags]
+internal enum TypeUsage
+{
+    None = 0,
+    Request = 1,
+    Answer = 2,
+}
+
+/// <summary>
+/// An enum, an object or an attachment.
+/// </summary>
+internal sealed record TypeDefinition
+{
+    /// <summary>The type in C#, with <c>global::</c>.</summary>
+    public string Code { get; init; } = "";
+
+    /// <summary>The name of the type alone. Two types of a contract can have the same one, in different namespaces.</summary>
+    public string Name { get; init; } = "";
+
+    public TypeShape Shape { get; init; }
+
+    /// <summary>Whether parameters contain the type, results, or both.</summary>
+    public TypeUsage Usage { get; init; }
+
+    public string Documentation { get; init; } = "";
+
+    /// <summary>The members of an object, those of its base classes too.</summary>
+    public EquatableArray<PropertyModel> Properties { get; init; }
+
+    public EquatableArray<EnumValueModel> Values { get; init; }
+
+    /// <summary>Whether an enum has <c>[Flags]</c>. Its JSON can then be a list of names with <c>, </c> between them.</summary>
+    public bool IsFlags { get; init; }
+
+    /// <summary>The JSON name of the member that says which one of <see cref="DerivedTypes"/> an object is, or null.</summary>
+    public string? Discriminator { get; init; }
+
+    public EquatableArray<DerivedTypeModel> DerivedTypes { get; init; }
+
+    /// <summary>The converter of an attachment in C#, with <c>global::</c>.</summary>
+    public string? Converter { get; init; }
+}
+
+/// <summary>
+/// A member of an object.
+/// </summary>
+internal sealed record PropertyModel
+{
+    public string Name { get; init; } = "";
+
+    public string JsonName { get; init; } = "";
+
+    public TypeReference Type { get; init; } = null!;
+
+    /// <summary>Whether the JSON is refused without this member.</summary>
+    public bool IsRequired { get; init; }
+
+    /// <summary>Whether this library leaves the member out for some values, because of a <c>[JsonIgnore(Condition = …)]</c>.</summary>
+    public bool CanBeOmitted { get; init; }
+
+    /// <summary>The default value of its constructor parameter in JSON, or null when it has none or JSON has no text for it.</summary>
+    public string? DefaultJson { get; init; }
+
+    public string Documentation { get; init; } = "";
+}
+
+internal sealed record EnumValueModel(string Name, string JsonName, string Documentation);
+
+/// <param name="Code">The <see cref="TypeDefinition.Code"/> of the type.</param>
+/// <param name="DiscriminatorJson">The value of the discriminator in JSON: a text or a number.</param>
+internal sealed record DerivedTypeModel(string Code, string DiscriminatorJson);
+
+/// <summary>
+/// What the generator found in an interface: a contract, or errors.
+/// </summary>
+internal sealed record ContractResult(ContractModel? Contract, EquatableArray<DiagnosticModel> Diagnostics);

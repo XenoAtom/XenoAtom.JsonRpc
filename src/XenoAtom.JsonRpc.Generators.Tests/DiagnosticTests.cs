@@ -1,0 +1,318 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+namespace XenoAtom.JsonRpc.Generators.Tests;
+
+/// <summary>
+/// The errors of contracts and methods. Each test marks the place of its errors.
+/// </summary>
+[TestClass]
+public sealed class DiagnosticTests
+{
+    private const string Token = "CancellationToken cancellationToken";
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow(".clock")]
+    [DataRow("-clock")]
+    [DataRow(":clock")]
+    [DataRow("sample clock")]
+    [DataRow("sample/clock")]
+    [DataRow("größe")]
+    public void InvalidNames(string name)
+    {
+        GeneratorHost.ExpectErrors($$"""[{|JRPC001:JsonRpcContract("{{name}}", 1)|}] public interface IContract { [{|JRPC001:JsonRpcPermission("{{name}}")|}] Task SetAsync({{Token}}); }""");
+    }
+
+    [TestMethod]
+    public void LengthOfNames()
+    {
+        GeneratorHost.GenerateValid(GeneratorHost.Compile($$"""[JsonRpcContract("{{new string('a', 128)}}", 1)] public interface IContract { [JsonRpcPermission("{{new string('b', 128)}}")] Task {{new string('c', 128)}}Async({{Token}}); }"""));
+        GeneratorHost.ExpectErrors($$"""[{|JRPC001:JsonRpcContract("{{new string('a', 129)}}", 1)|}] public interface IContract { [{|JRPC001:JsonRpcPermission("{{new string('b', 129)}}")|}] Task {|JRPC001:{{new string('c', 129)}}Async|}({{Token}}); }""");
+    }
+
+    [TestMethod]
+    public void NameOfAMethodHasOnlyAsciiCharacters()
+    {
+        GeneratorHost.ExpectErrors($$"""[JsonRpcContract("test", 1)] public interface IContract { Task {|JRPC001:GrößeAsync|}({{Token}}); }""");
+    }
+
+    [TestMethod]
+    [DataRow("0")]
+    [DataRow("-1")]
+    [DataRow("1, Minor = -1")]
+    public void InvalidVersions(string version)
+    {
+        GeneratorHost.ExpectErrors($$"""[{|JRPC001:JsonRpcContract("test", {{version}})|}] public interface IContract { }""");
+    }
+
+    [TestMethod]
+    public void DerivedAttributeNeedsTheNamesOfTheParameters()
+    {
+        var messages = GeneratorHost.ExpectErrors($$"""
+            [{|JRPC001:MyContract("test")|}] public interface IContract { [{|JRPC001:MyPermission("set")|}] Task SetAsync({{Token}}); }
+            public sealed class MyContractAttribute(string name) : JsonRpcContractAttribute(name, 1);
+            public sealed class MyPermissionAttribute(string text) : JsonRpcPermissionAttribute(text);
+            """);
+        Assert.Contains("'version'", messages[0]);
+        Assert.Contains("'name'", messages[1]);
+    }
+
+    [TestMethod]
+    public void TwoMethodsWithTheSameName()
+    {
+        GeneratorHost.ExpectErrors($$"""
+            [JsonRpcContract("test", 1)]
+            public interface IContract
+            {
+                Task GetAsync({{Token}});
+                Task {|JRPC002:Get|}({{Token}});
+                Task {|JRPC002:GetAsync|}(int id, {{Token}});
+                Task Url({{Token}});
+                Task {|JRPC002:URL|}({{Token}});
+            }
+            """);
+    }
+
+    [TestMethod]
+    public void WhatIsNotPossibleInAContract()
+    {
+        GeneratorHost.ExpectErrors($$"""
+            [JsonRpcContract("test", 1)]
+            public unsafe interface IContract
+            {
+                int {|JRPC003:Property|} { get; }
+                int {|JRPC003:this|}[int index] { get; }
+                event Action {|JRPC003:Event|};
+                Task {|JRPC003:GenericAsync|}<T>({{Token}});
+                Task RefAsync(ref int {|JRPC003:value|}, {{Token}});
+                Task OutAsync(out int {|JRPC003:value|}, {{Token}});
+                Task InAsync(in int {|JRPC003:value|}, {{Token}});
+                void {|JRPC003:Nothing|}({{Token}});
+                int {|JRPC003:Number|}({{Token}});
+                Task<int>[] {|JRPC003:Tasks|}({{Token}});
+                ref Task {|JRPC003:RefTask|}({{Token}});
+                static Task {|JRPC003:StaticAsync|}({{Token}}) => Task.CompletedTask;
+                static abstract Task {|JRPC003:StaticAbstractAsync|}({{Token}});
+                Task {|JRPC003:BodyAsync|}({{Token}}) => Task.CompletedTask;
+                protected Task {|JRPC003:ProtectedAsync|}({{Token}});
+                Task {|JRPC003:ManyAsync|}({{string.Join(", ", Enumerable.Range(0, 33).Select(static i => $"int p{i}"))}}, {{Token}});
+                Task DefaultAsync(string {|JRPC003:text|} = null!, {{Token}} = default);
+                [Deadline(0)] Task {|JRPC003:ZeroAsync|}({{Token}});
+                [Deadline(double.NaN)] Task {|JRPC003:NaNAsync|}({{Token}});
+                [Deadline(1e300)] Task {|JRPC003:EndlessAsync|}({{Token}});
+                [JsonRpcPermission("one"), OtherPermission("two")] Task {|JRPC003:PermissionsAsync|}({{Token}});
+            }
+            public sealed class OtherPermissionAttribute(string name) : JsonRpcPermissionAttribute(name);
+            """);
+    }
+
+    [TestMethod]
+    [DataRow("[JsonRpcContract(\"test\", 1)] public interface {|JRPC003:IContract|}<T> { }")]
+    [DataRow("public class Outer<T> { [JsonRpcContract(\"test\", 1)] public interface {|JRPC003:IContract|} { } }")]
+    [DataRow("[JsonRpcContract(\"test\", 1)] public interface {|JRPC003:IContract|} : IDisposable { }")]
+    [DataRow("public class Outer { [JsonRpcContract(\"test\", 1)] private interface {|JRPC003:IContract|} { } }")]
+    [DataRow("public class Outer { private class Inner { [JsonRpcContract(\"test\", 1)] public interface {|JRPC003:IContract|} { } } }")]
+    [DataRow("[JsonRpcContract(\"test\", 1)] file interface {|JRPC003:IContract|} { }")]
+    [DataRow("[JsonRpcContract(\"test\", 1, MaxAttachments = -1)] public interface {|JRPC003:IContract|} { }")]
+    [DataRow("[JsonRpcContract(\"test\", 1), Other(\"test\", 1)] public interface {|JRPC003:IContract|} { } public class OtherAttribute(string name, int version) : JsonRpcContractAttribute(name, version);")]
+    public void InterfacesThatCannotBeAContract(string source) => GeneratorHost.ExpectErrors(source);
+
+    [TestMethod]
+    public void CancellationTokenIsLastAndRequired()
+    {
+        GeneratorHost.ExpectErrors($$"""
+            [JsonRpcContract("test", 1)]
+            public interface IContract
+            {
+                Task {|JRPC004:NoneAsync|}();
+                Task {|JRPC004:MissingAsync|}(int id);
+                Task {|JRPC004:FirstAsync|}(CancellationToken {|JRPC004:first|}, int id);
+                Task TwoAsync(CancellationToken {|JRPC004:first|}, CancellationToken second);
+                Task {|JRPC004:NullableAsync|}(CancellationToken? {|JRPC005:token|});
+            }
+            """);
+    }
+
+    [TestMethod]
+    public void OneWayHasNoResult()
+    {
+        GeneratorHost.ExpectErrors($$"""
+            [JsonRpcContract("test", 1)]
+            public interface IContract
+            {
+                [OneWay] Task<int> {|JRPC010:TaskAsync|}({{Token}});
+                [OneWay] ValueTask<int> {|JRPC010:ValueTaskAsync|}({{Token}});
+                [OneWay] IAsyncEnumerable<int> {|JRPC010:StreamAsync|}({{Token}});
+                [OneWay] Task ValidAsync({{Token}});
+            }
+            """);
+    }
+
+    [TestMethod]
+    public void MissingSerializableGivesTheExactLine()
+    {
+        var (_, diagnostics, files) = GeneratorHost.Generate(GeneratorHost.Compile($$"""
+            using Sample.Types;
+            namespace Sample
+            {
+                [JsonRpcContract("test", 1, Json = typeof(Contexts.ClockJson))]
+                public interface IContract
+                {
+                    Task<ClockState> GetAsync(ClockState state, Kind? kind, Kind other, {{Token}});
+                    Task<Dictionary<string, ClockState?>> ListAsync(List<ClockState?> states, Outer.Item[] items, {{Token}});
+                }
+            }
+            namespace Sample.Types
+            {
+                public sealed record ClockState(int Value);
+                public enum Kind { One }
+                public static class Outer { public sealed record Item(int Value); }
+            }
+            namespace Contexts
+            {
+                using Sample.Types;
+                {{GeneratorHost.ContextOptions}}
+                [JsonSerializable(typeof(int))]
+                public sealed partial class ClockJson : JsonSerializerContext;
+            }
+            """));
+
+        string[] types = ["ClockState", "Kind", "Dictionary<string, ClockState>", "List<ClockState>", "Outer.Item[]"];
+        Assert.IsEmpty(files);
+        Assert.HasCount(types.Length, diagnostics, string.Join("\n", diagnostics.Select(static diagnostic => diagnostic.ToString())));
+        foreach (var type in types)
+        {
+            var diagnostic = diagnostics.SingleOrDefault(diagnostic => diagnostic.GetMessage().Contains($"add [JsonSerializable(typeof({type}))] to 'Contexts.ClockJson'", StringComparison.Ordinal));
+            Assert.IsNotNull(diagnostic, string.Join("\n", diagnostics.Select(static diagnostic => diagnostic.ToString())));
+            Assert.AreEqual("JRPC007", diagnostic.Id);
+            Assert.AreEqual(21, diagnostic.Location.GetLineSpan().StartLinePosition.Line);
+        }
+    }
+
+    [TestMethod]
+    public void MissingContextIsNamedInTheMessage()
+    {
+        var messages = GeneratorHost.ExpectErrors($$"""
+            [{|JRPC007:JsonRpcContract("test", 1)|}]
+            public interface IContract { Task<List<State>> GetAsync(State? state, {{Token}}); }
+            public sealed record State(int Value);
+            """);
+        Assert.Contains("set Json = typeof(...)", messages[0]);
+        Assert.Contains("[JsonSerializable(typeof(State))]", messages[0]);
+        Assert.Contains("[JsonSerializable(typeof(System.Collections.Generic.List<State>))]", messages[0]);
+    }
+
+    [TestMethod]
+    [DataRow("public class Json { }")]
+    [DataRow("public class Outer { private sealed partial class Json : JsonSerializerContext; }", "Outer.Json")]
+    public void ContextMustBeUsable(string context, string name = "Json")
+    {
+        // The accessibility is also an error of the compiler
+        GeneratorHost.ExpectErrors($$"""[{|JRPC007:JsonRpcContract("test", 1, Json = typeof({{name}}))|}] public interface IContract { Task SetAsync(State state, {{Token}}); } public sealed record State(int Value); {{context}}""");
+    }
+
+    [TestMethod]
+    [DataRow("", "CamelCase")]
+    [DataRow("[JsonSourceGenerationOptions(UseStringEnumConverter = true)]", "CamelCase")]
+    [DataRow("[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, UseStringEnumConverter = true)]", "CamelCase")]
+    [DataRow("[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]", "UseStringEnumConverter")]
+    [DataRow("[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, IncludeFields = true)]", "IncludeFields")]
+    [DataRow("[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, IgnoreReadOnlyProperties = true)]", "IgnoreReadOnlyProperties")]
+    [DataRow("[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]", "DefaultIgnoreCondition")]
+    [DataRow("[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true, GenerationMode = JsonSourceGenerationMode.Serialization)]", "GenerationMode")]
+    public void SettingsOfTheContext(string options, string expected)
+    {
+        // Without any settings, an enum would be a second error
+        var type = options.Length == 0 ? "int" : "Kind";
+        var source = $$"""
+            [JsonRpcContract("test", 1, Json = typeof(Json))]
+            public interface IContract { Task SetAsync(State state, {{Token}}); }
+            public sealed record State({{type}} Kind);
+            public enum Kind { One }
+            {{options}}
+            [JsonSerializable(typeof(State))]
+            public sealed partial class {|JRPC008:Json|} : JsonSerializerContext;
+            """;
+        Assert.Contains(expected, GeneratorHost.ExpectErrors(source).Single());
+    }
+
+    [TestMethod]
+    public void SettingsOfTheContextThatAreAccepted()
+    {
+        GeneratorHost.GenerateValid(GeneratorHost.Compile($$"""
+            [JsonRpcContract("test", 1, Json = typeof(Json))]
+            public interface IContract { Task SetAsync(State state, {{Token}}); }
+            public sealed record State(Kind Kind);
+            [JsonConverter(typeof(JsonStringEnumConverter<Kind>))] public enum Kind { One }
+            [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+            [JsonSerializable(typeof(State))]
+            public sealed partial class Json : JsonSerializerContext;
+            """));
+    }
+
+    [TestMethod]
+    public void AttachmentsNeedMaxAttachments()
+    {
+        GeneratorHost.ExpectErrors($$"""
+            [assembly: JsonRpcAttachment(typeof(Fd), typeof(FdConverter))]
+            [JsonRpcContract("test", 1, Json = typeof(Json))]
+            public interface IContract
+            {
+                Task SetAsync(Fd {|JRPC009:file|}, {{Token}});
+                Task<Entry> GetAsync({{Token}});
+            }
+            public sealed class Entry { public Fd? {|JRPC009:File|} { get; set; } }
+            public sealed class Fd : IDisposable { public void Dispose() { } }
+            public sealed class FdConverter : JsonConverter<Fd>
+            {
+                public override Fd? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => null;
+                public override void Write(Utf8JsonWriter writer, Fd value, JsonSerializerOptions options) { }
+            }
+            {{GeneratorHost.ContextOptions}}
+            [JsonSerializable(typeof(Entry))]
+            public sealed partial class Json : JsonSerializerContext;
+            """);
+    }
+
+    [TestMethod]
+    [DataRow("public class FdConverter { }")]
+    [DataRow("public abstract class FdConverter : JsonConverter<Fd> { }")]
+    [DataRow("public abstract class Base<T> : JsonConverter<T> { public override T? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => default; public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) { } } public class FdConverter(int value) : Base<Fd> { public int Value => value; }")]
+    [DataRow("public abstract class Base<T> : JsonConverter<T> { public override T? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => default; public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) { } } public class FdConverter : Base<string> { }")]
+    public void ConverterOfAnAttachmentMustFit(string converter)
+    {
+        GeneratorHost.ExpectErrors($$"""
+            [assembly: {|JRPC009:JsonRpcAttachment(typeof(Fd), typeof(FdConverter))|}]
+            [JsonRpcContract("test", 1, MaxAttachments = 1)]
+            public interface IContract { Task SetAsync(Fd one, Fd two, {{Token}}); }
+            public sealed class Fd : IDisposable { public void Dispose() { } }
+            {{converter}}
+            """);
+    }
+
+    [TestMethod]
+    public void ErrorOfTwoContractsIsReportedOnce()
+    {
+        GeneratorHost.ExpectErrors($$"""
+            [JsonRpcContract("one", 1, Json = typeof(Json))] public interface IOne { Task SetAsync(State state, {{Token}}); }
+            [JsonRpcContract("two", 1, Json = typeof(Json))] public interface ITwo { Task SetAsync(State state, {{Token}}); }
+            public sealed class State { public object {|JRPC005:Value|} { get; set; } = ""; }
+            {{GeneratorHost.ContextOptions}}
+            [JsonSerializable(typeof(State))]
+            public sealed partial class Json : JsonSerializerContext;
+            """);
+    }
+
+    [TestMethod]
+    public void OtherContractsAreStillGenerated()
+    {
+        var (_, diagnostics, files) = GeneratorHost.Generate(GeneratorHost.Compile($$"""
+            [JsonRpcContract("one", 1)] public interface IOne { Task SetAsync(object state, {{Token}}); }
+            [JsonRpcContract("two", 1)] public interface ITwo { Task SetAsync(int state, {{Token}}); }
+            """));
+        Assert.HasCount(1, diagnostics);
+        CollectionAssert.AreEqual(new[] { "ITwo.g.cs" }, files.Keys);
+    }
+}
