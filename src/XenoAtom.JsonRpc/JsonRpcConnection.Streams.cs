@@ -14,6 +14,9 @@ public sealed partial class JsonRpcConnection
     /// <summary>The streams whose enumerator is not disposed, and the calls that can still return one.</summary>
     private int _streamCount;
 
+    /// <summary>Those of <see cref="_streamCount"/> that the other side has not stopped.</summary>
+    private int _openStreamCount;
+
     /// <summary>The calls for a stream that have ended before their answer came. This answer can open a stream, which is stopped then.</summary>
     private HashSet<long>? _abandonedStreamCalls;
 
@@ -38,6 +41,14 @@ public sealed partial class JsonRpcConnection
         lock (_gate) return _streams?.GetValueOrDefault(token);
     }
 
+    /// <summary>
+    /// Lets the other side open another stream in the place of one that it has stopped. The code of the service can still run for a while, which the other side cannot see.
+    /// </summary>
+    internal void FreePlace(ServedStream stream)
+    {
+        lock (_gate) FreePlaceUnderLock(stream);
+    }
+
     /// <summary>Forgets a stream whose enumerator is disposed.</summary>
     internal void Forget(ServedStream stream)
     {
@@ -46,6 +57,7 @@ public sealed partial class JsonRpcConnection
         {
             _streams?.Remove(stream.Token);
             _streamCount--;
+            FreePlaceUnderLock(stream);
             isLast = _hasEnded && !IsServing;
         }
         if (isLast) CompleteWhenDone();
@@ -75,6 +87,23 @@ public sealed partial class JsonRpcConnection
             // From a callback of the service.
             ReportFailure(method, exception);
         }
+    }
+
+    /// <summary>Counts a stream before its method starts. Under the lock.</summary>
+    /// <returns><see langword="false"/> when too many are open. Those that are stopped and still run have the same limit again, for a service that never ends them.</returns>
+    private bool TryAddStream()
+    {
+        if (_openStreamCount >= Options.MaxStreams || _streamCount >= 2L * Options.MaxStreams) return false;
+        _openStreamCount++;
+        _streamCount++;
+        return true;
+    }
+
+    private void FreePlaceUnderLock(ServedStream stream)
+    {
+        if (stream.IsPlaceFree) return;
+        stream.IsPlaceFree = true;
+        _openStreamCount--;
     }
 
     /// <summary>Gets whether code of a service still runs. Under the lock.</summary>

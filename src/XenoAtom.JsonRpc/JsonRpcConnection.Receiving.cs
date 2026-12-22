@@ -284,11 +284,7 @@ public sealed partial class JsonRpcConnection
             else
             {
                 if (_serviceCallCount - _streamReadCount >= Options.MaxCalls) return StartResult.TooManyCalls;
-                if (call.Method.IsStream)
-                {
-                    if (_streamCount >= Options.MaxStreams) return StartResult.TooManyStreams;
-                    _streamCount++;
-                }
+                if (call.Method.IsStream && !TryAddStream()) return StartResult.TooManyStreams;
             }
 
             _serviceCallCount++;
@@ -313,7 +309,11 @@ public sealed partial class JsonRpcConnection
             // Before the answer is sent, because the other side can make its next call at once.
             _serviceCallCount--;
             if (call.IsForStream) _streamReadCount--;
-            else if (call.Method.IsStream && call.Stream is null) _streamCount--;
+            else if (call.Method.IsStream && call.Stream is null)
+            {
+                _openStreamCount--;
+                _streamCount--;
+            }
             if (call.HasId) _serviceCalls.Remove(call.Id);
             if (call.Previous is null) _firstServiceCall = call.Next;
             else call.Previous.Next = call.Next;

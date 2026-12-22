@@ -63,7 +63,10 @@ public sealed class JsonRpcOptions
     /// <summary>Gets how many calls can run at the same time in each direction. The default is 256. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>. Waiting for the next value of a stream does not count.</summary>
     public int MaxCalls { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 256;
 
-    /// <summary>Gets how many streams the other side can have open at the same time. The default is 64. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>
+    /// <summary>
+    /// Gets how many streams the other side can have open at the same time. The default is 64. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.
+    /// </summary>
+    /// <remarks>A stream that the other side has stopped does not count, so it can open another one at once. The code of the service can take longer to end: as many streams again can be in this state.</remarks>
     public int MaxStreams { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
 
     /// <summary>Gets how many calls a <see cref="JsonRpcGroup"/> can have for one connection. The default is 64. The call that does not fit fails when it is made.</summary>

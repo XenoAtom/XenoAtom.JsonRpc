@@ -191,11 +191,11 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     private void Cancel()
     {
         if (!TryEnd()) return;
+
+        // The other side is told first, before a message that the caller sends next. When the call gets its connection at this moment, JsonRpcConnection.TryAdd sees that the call has ended.
+        Volatile.Read(ref Connection)?.Abandon(this);
         if (Message.Attachments is null) SetCanceled(cancellationToken);
         else EndAfterHold(() => SetCanceled(cancellationToken));
-
-        // When the call gets its connection at this moment, JsonRpcConnection.TryAdd sees that the call has ended.
-        Volatile.Read(ref Connection)?.Abandon(this);
     }
 
     private void Send(JsonRpcConnection? ended)

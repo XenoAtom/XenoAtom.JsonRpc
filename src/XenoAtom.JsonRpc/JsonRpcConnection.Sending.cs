@@ -467,8 +467,9 @@ public sealed partial class JsonRpcConnection
             foreach (var call in expired)
             {
                 // Nobody else changes the call: it is in no table, and a cancellation does not find it anymore.
-                call.Expire(call.IsSent);
+                // The other side is told first, before a message that the caller sends next.
                 if (call.IsSent && !call.Method.IsOneWay) Post(MessageWriter.WriteCancel(call.Id));
+                call.Expire(call.IsSent);
             }
         }
 
