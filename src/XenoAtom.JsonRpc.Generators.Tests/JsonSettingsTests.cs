@@ -30,6 +30,16 @@ public sealed class JsonSettingsTests
         ("JsonStringEnumMemberName", AttributeTargets.Field),
     ];
 
+    private static readonly HashSet<string> s_knownOptions =
+    [
+        // Checked for themselves
+        "GenerationMode", "UseStringEnumConverter",
+        // JsonRpcTypes sets them itself
+        "AllowDuplicateProperties", "AllowOutOfOrderMetadataProperties", "NumberHandling", "PropertyNameCaseInsensitive", "RespectNullableAnnotations", "RespectRequiredConstructorParameters", "UnmappedMemberHandling",
+        // The reader and the writer have their own, or no type of a contract uses them
+        "AllowTrailingCommas", "DefaultBufferSize", "IndentCharacter", "IndentSize", "NewLine", "ReadCommentHandling", "UnknownTypeHandling", "WriteIndented",
+    ];
+
     [TestMethod]
     public void EachAttributeIsKnownOrAnError()
     {
@@ -66,6 +76,38 @@ public sealed class JsonSettingsTests
 
         Assert.IsTrue(s_knownAttributes.SetEquals(known), "A known attribute does not exist");
     }
+
+    [TestMethod]
+    public void EachOptionOfTheContextIsKnownOrAnError()
+    {
+        var properties = typeof(JsonSourceGenerationOptionsAttribute).GetProperties().Where(static property => property.CanWrite).ToArray();
+        Assert.IsGreaterThan(25, properties.Length);
+        Assert.IsTrue(s_knownOptions.IsSubsetOf(properties.Select(static property => property.Name)), "A known option does not exist");
+        foreach (var property in properties.Where(static property => property.Name != "PropertyNamingPolicy"))
+        {
+            Assert.IsEmpty(GetErrors($"{property.Name} = {GetDefault(property.PropertyType)}"), property.Name);
+            var errors = GetErrors($"{property.Name} = {GetValue(property.PropertyType, property.Name)}");
+            if (s_knownOptions.Contains(property.Name)) Assert.IsEmpty(errors, property.Name);
+            else Assert.Contains($"'{property.Name}'", errors.Single());
+        }
+
+        static string[] GetErrors(string option)
+        {
+            // GenerationMode and UseStringEnumConverter are used twice otherwise
+            var (_, diagnostics, _) = GeneratorHost.Generate(GeneratorHost.Compile($$"""
+                [JsonRpcContract("test", 1, Json = typeof(Json))]
+                public interface ITest { Task SetAsync(Request request, CancellationToken cancellationToken); }
+                public class Request { public int Id { get; set; } }
+                [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, {{option}})]
+                [JsonSerializable(typeof(Request))]
+                public sealed partial class Json : JsonSerializerContext;
+                """));
+            Assert.IsTrue(diagnostics.All(static diagnostic => diagnostic.Id == "JRPC008"));
+            return [.. diagnostics.Select(static diagnostic => diagnostic.GetMessage())];
+        }
+    }
+
+    private static string GetDefault(Type type) => type.IsArray ? "new Type[0]" : type == typeof(char) ? "'\\0'" : "default";
 
     /// <summary>Gets a value that is not the default one.</summary>
     private static string GetValue(Type type, string name) =>

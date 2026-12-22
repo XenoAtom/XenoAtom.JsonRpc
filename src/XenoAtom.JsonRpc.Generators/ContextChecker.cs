@@ -54,6 +54,23 @@ internal sealed class ContextChecker(Compilation compilation, string contract, A
         return $"[JsonSerializable(typeof({name}))]";
     }
 
+    // An option of a later version of .NET that is not here is an error, and does not change a contract unnoticed.
+    private static readonly HashSet<string> s_knownOptions = new(StringComparer.Ordinal)
+    {
+        // Checked below
+        "PropertyNamingPolicy", "UseStringEnumConverter", "GenerationMode",
+        // JsonRpcTypes sets them itself, whatever the context says
+        "AllowDuplicateProperties", "AllowOutOfOrderMetadataProperties", "NumberHandling", "PropertyNameCaseInsensitive", "RespectNullableAnnotations", "RespectRequiredConstructorParameters", "UnmappedMemberHandling",
+        // The reader and the writer of a message have their own settings
+        "AllowTrailingCommas", "DefaultBufferSize", "IndentCharacter", "IndentSize", "NewLine", "ReadCommentHandling", "WriteIndented",
+        // Only for object, which no contract can have
+        "UnknownTypeHandling",
+    };
+
+    /// <summary>Gets whether a value is 0, false, null or an empty array, which are the default values of all options that are not known here.</summary>
+    private static bool IsDefault(TypedConstant value) =>
+        value.IsNull || (value.Kind == TypedConstantKind.Array ? value.Values.IsEmpty : value.Value is false or 0);
+
     private static IEnumerable<string> GetOptionProblems(INamedTypeSymbol context, AttributeData[] lines, bool hasEnum)
     {
         const int camelCase = 1;     // JsonKnownNamingPolicy.CamelCase
@@ -64,12 +81,12 @@ internal sealed class ContextChecker(Compilation compilation, string contract, A
         var naming = Attributes.GetProperty(options, "PropertyNamingPolicy") ?? (Attributes.GetArgument(options, 0) is web ? camelCase : null);
         if (naming is not camelCase) yield return "[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]";
         if (hasEnum && Attributes.GetProperty(options, "UseStringEnumConverter") is not true) yield return "[JsonSourceGenerationOptions(UseStringEnumConverter = true)], because the contract has enums";
-        foreach (var name in new[] { "IncludeFields", "IgnoreReadOnlyFields", "IgnoreReadOnlyProperties" })
+        foreach (var option in options?.NamedArguments ?? [])
         {
-            if (Attributes.GetProperty(options, name) is true) yield return $"'{name}' is not possible";
+            if (!s_knownOptions.Contains(option.Key) && !IsDefault(option.Value))
+                yield return $"'{option.Key}' is not possible, because it changes the JSON in a way that the description of the contract does not say{(option.Key == "DefaultIgnoreCondition" ? ". Use [JsonIgnore] on a property" : "")}";
         }
 
-        if (Attributes.GetProperty(options, "DefaultIgnoreCondition") is not (null or 0)) yield return "'DefaultIgnoreCondition' is not possible, use [JsonIgnore] on a property";
         if (Attributes.GetProperty(options, "GenerationMode") is serialization || lines.Any(static line => Attributes.GetProperty(line, "GenerationMode") is serialization))
             yield return "'GenerationMode' cannot be only 'Serialization', because the types are also read";
     }
