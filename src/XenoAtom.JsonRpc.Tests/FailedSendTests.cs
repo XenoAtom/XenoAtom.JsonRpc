@@ -39,7 +39,9 @@ public sealed class FailedSendTests
         Assert.AreEqual(2, old.NextSetTimeCount);
         Assert.AreEqual(0, old.NextAddCount, "The answered call ran a second time.");
         Assert.HasCount(3, old.Sent);
-        Assert.AreEqual("EPIPE", (await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, old.Connection.Completion)).Message);
+
+        // The other side has closed without a reason. It must not matter whether a send failed before this was read.
+        await old.Connection.Completion.WaitAsync(Expect.Limit);
         Assert.IsTrue(old.Transport.IsDisposed);
     }
 
@@ -151,7 +153,8 @@ public sealed class FailedSendTests
         await waiting.WaitAsync(Expect.Limit);
         Assert.AreEqual(1 + (mayFirstHaveRun ? 0 : 1) + (maySecondHaveRun ? 0 : 1), old.NextSetTimeCount);
         Assert.HasCount(2, old.Sent);
-        Assert.IsInstanceOfType<IOException>((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, old.Connection.Completion)).InnerException);
+        if (last is null) Assert.IsInstanceOfType<IOException>((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, old.Connection.Completion)).InnerException);
+        else await old.Connection.Completion.WaitAsync(Expect.Limit);
 
         static async Task CheckAsync(Task call, bool mayHaveRun)
         {

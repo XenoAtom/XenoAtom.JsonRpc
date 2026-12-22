@@ -280,11 +280,13 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         {
             // For the calls that are still open. When this side has closed first, these are only one-way calls.
             _last = last;
+
+            // The send failed because the other side has closed. Completion tells the same as when this was read first.
+            if (_isFailureOfSend) _failure = reason;
             if (reason is not null)
             {
                 _endReason = reason;
                 _isReasonOfOtherSide = true;
-                if (_isFailureOfSend) _failure = reason;
             }
         }
         End(reason, reason, EndMode.Dispose);
