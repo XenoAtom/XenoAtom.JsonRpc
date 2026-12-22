@@ -29,6 +29,17 @@ internal static class Attributes
         return false;
     }
 
+    /// <summary>Checks whether a type is one of <c>System.Text.Json.Serialization</c>, or derives from one.</summary>
+    public static bool IsOrDerivesFromJson(ITypeSymbol? type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (current.ContainingNamespace?.ToDisplayString() == JsonSerialization) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Gets the attributes of this library, and those that derive from them.</summary>
     public static IEnumerable<AttributeData> FindAll(ISymbol symbol, string name) =>
         symbol.GetAttributes().Where(attribute => IsOrDerivesFrom(attribute.AttributeClass, Library, name));

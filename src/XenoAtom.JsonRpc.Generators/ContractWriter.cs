@@ -46,6 +46,8 @@ internal sealed class ContractWriter
         Line("#nullable enable");
         Line("#pragma warning disable CS0612, CS0618 // A contract can use obsolete types");
         Line();
+        Line($"[assembly: {Generated}JsonRpcGeneratedFile({Literals.ToCode(_contract.WireName + ".openrpc.json")}, {Generated}{className}.OpenRpc, Hash = {Generated}{className}.OpenRpcHash)]");
+        Line();
         Line("namespace XenoAtom.JsonRpc.Generated;");
         Line();
         Line($"file sealed class {className} : global::XenoAtom.JsonRpc.JsonRpcContractInfo<{_contract.Interface}>");
@@ -54,13 +56,19 @@ internal sealed class ContractWriter
         Line($"private static readonly global::XenoAtom.JsonRpc.JsonRpcMethodInfo[] s_methods = [{string.Join(", ", _methods.Select(static method => method.Info))}];");
         Line();
         Line("// The object is created when the module is loaded, so it must stay light: the static fields of this class and of Json are only created with the first call.");
-        Line($"private {className}() : base({Literals.ToCode(_contract.Name)}, {Literals.ToText(_contract.Version)}, {Literals.ToText(_contract.Minor)}, {Literals.ToCode(description.Hash)})");
+        Line($"private {className}() : base({Literals.ToCode(_contract.Name)}, {Literals.ToText(_contract.Version)}, {Literals.ToText(_contract.Minor)}, OpenRpcHash)");
         Open();
         Close();
         Line();
         Line("public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.JsonRpc.JsonRpcMethodInfo> Methods => s_methods;");
         Line();
-        Line($"public override string Description => {Literals.ToCode(description.Json)};");
+        Line("public override string Description => OpenRpc;");
+        Line();
+        Line($"internal const string OpenRpcHash = {Literals.ToCode(description.Hash)};");
+        Line();
+        // As it is, so it can be read here too. JSON never has three quotes one after the other, and the last line break is not part of the text.
+        Line("internal const string OpenRpc = \"\"\"");
+        _code.Append(description.Json).Append("\n\"\"\";\n");
         Line();
         Line("[global::System.Runtime.CompilerServices.ModuleInitializer]");
         Line($"internal static void Register() => global::XenoAtom.JsonRpc.JsonRpcContract<{_contract.Interface}>.Register(new {className}());");

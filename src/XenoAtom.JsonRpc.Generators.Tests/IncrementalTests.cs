@@ -63,7 +63,7 @@ public sealed class IncrementalTests
 
     private const string Other = "public class Other { public int Method() { return 1; } }";
 
-    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.FileNameStep, JsonRpcGenerator.DiagnosticStep];
+    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.NameStep, JsonRpcGenerator.DiagnosticStep];
 
     /// <summary>Runs the generator before and after an edit in the file with a text.</summary>
     private static (GeneratorRunResult Before, GeneratorRunResult After) Edit(string[] sources, string text, string replacement)
@@ -118,6 +118,23 @@ public sealed class IncrementalTests
         Assert.HasCount(1, before.Diagnostics);
         Assert.HasCount(1, after.Diagnostics);
         AssertNothingChanged(before, after);
+    }
+
+    /// <summary>The error of a contract with the name of another one, which appears and goes with the other one.</summary>
+    [TestMethod]
+    public void SecondContractWithTheSameName()
+    {
+        const string second = "[JsonRpcContract(\"sample.clock\", 1)] public interface ISecond { }";
+        var (before, after) = Edit([Contract, Types, Context, second], "public interface ISecond", "\n\npublic interface ISecond");
+        Assert.IsEmpty(before.GeneratedSources);
+        Assert.IsEmpty(after.GeneratedSources);
+        CollectionAssert.AreEqual(new[] { "JRPC002", "JRPC002" }, before.Diagnostics.Select(static diagnostic => diagnostic.Id).ToArray());
+        CollectionAssert.AreEquivalent(new[] { 8, 2 }, after.Diagnostics.Select(static diagnostic => diagnostic.Location.GetLineSpan().StartLinePosition.Line).ToArray());
+
+        (before, after) = Edit([Contract, Types, Context, second], "\"sample.clock\", 1)] public", "\"sample.clock\", 2)] public");
+        Assert.HasCount(2, before.Diagnostics);
+        Assert.IsEmpty(after.Diagnostics);
+        Assert.HasCount(2, after.GeneratedSources);
     }
 
     [TestMethod]

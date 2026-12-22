@@ -8,16 +8,20 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="MSTest" />
+    <!-- Only a file for a test: a System.Text.Json before .NET 11 -->
+    <PackageDownload Include="System.Text.Json" Version="[8.0.6]" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.JsonRpc.Build\XenoAtom.JsonRpc.Build.csproj" />
     <ProjectReference Include="..\XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" />
     <ProjectReference Include="..\XenoAtom.JsonRpc\XenoAtom.JsonRpc.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="HandWritten.generated.txt" LogicalName="HandWritten.generated.txt" />
+    <EmbeddedResource Include="Schemas\*.json" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- The tests compile with the generator of System.Text.Json and the reference assemblies that this SDK gives to every project. -->
@@ -25,6 +29,7 @@
     <ItemGroup>
       <JsonGenerator Include="@(Analyzer)" Condition="'%(Filename)' == 'System.Text.Json.SourceGeneration'" />
       <AssemblyMetadata Include="JsonGenerator" Value="@(JsonGenerator->'%(FullPath)')" />
+      <AssemblyMetadata Include="OldJson" Value="$(NuGetPackageRoot)system.text.json/8.0.6/lib/net8.0/System.Text.Json.dll" />
     </ItemGroup>
   </Target>
 </Project>

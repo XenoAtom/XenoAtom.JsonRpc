@@ -10,10 +10,20 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      MSBuild brings these assemblies itself, so they are not in the package. Their versions must not be higher than those of the oldest MSBuild:
+      the SDK of .NET 10 has System.Reflection.Metadata and System.Text.Json 10.0.0.0, and MSBuild 17.14 and 18 of Visual Studio have 9.0 or higher.
+    -->
     <PackageReference Include="Microsoft.Build.Utilities.Core" PrivateAssets="all" />
+    <PackageReference Include="System.Reflection.Metadata" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" PrivateAssets="all" />
     <PackageReference Include="MinVer">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.JsonRpc.Generators.Tests" />
   </ItemGroup>
 </Project>

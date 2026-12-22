@@ -14,6 +14,7 @@ public sealed partial class JsonRpcConnection
     // Only changed before the start.
     private readonly Dictionary<byte[], ServedMethod> _methods = new(Utf8Text.Comparer.Instance);
     private readonly Dictionary<byte[], ServedMethod>.AlternateLookup<ReadOnlySpan<byte>> _methodsByUtf8;
+    private DiscoverMethod? _discover;
     private readonly ContextSwitch? _contextSwitch;
 
     // The calls whose method has not ended. Those that were cancelled are already answered.

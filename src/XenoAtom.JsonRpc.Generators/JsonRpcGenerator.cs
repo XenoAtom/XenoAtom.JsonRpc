@@ -17,7 +17,7 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
 {
     internal const string ResultStep = "Result";
     internal const string ContractStep = "Contract";
-    internal const string FileNameStep = "FileName";
+    internal const string NameStep = "Name";
     internal const string DiagnosticStep = "Diagnostic";
 
     /// <inheritdoc />
@@ -36,18 +36,29 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
             .Select(static (result, _) => result.Contract!)
             .WithTrackingName(ContractStep);
 
-        // The compiler refuses two files whose names differ only in upper and lower case, so these get a number. There are almost never any.
-        var similarNames = contracts
-            .Select(static (contract, _) => contract.FileName)
+        var conflicts = contracts
+            .Select(static (contract, _) => (contract.FileName, contract.WireName, contract.Interface))
             .Collect()
-            .Select(static (names, _) => names.GroupBy(static name => name, StringComparer.OrdinalIgnoreCase).Where(static group => group.Skip(1).Any()).SelectMany(static group => group).OrderBy(static name => name, StringComparer.Ordinal).ToEquatableArray())
-            .WithTrackingName(FileNameStep);
-        context.RegisterSourceOutput(contracts.Combine(similarNames), static (output, value) =>
+            .Select(static (names, _) => new NameConflicts(
+                FindEqual(names, static name => name.FileName).Select(static name => name.FileName).ToEquatableArray(),
+                FindEqual(names, static name => name.WireName).Select(static name => (name.Interface, name.WireName)).ToEquatableArray()))
+            .WithTrackingName(NameStep);
+        context.RegisterSourceOutput(contracts.Combine(conflicts), static (output, value) =>
         {
-            var (contract, names) = value;
-            var index = Array.IndexOf(names.ToArray(), contract.FileName);
+            var (contract, conflicts) = value;
+            if (conflicts.Contracts.Contains((contract.Interface, contract.WireName))) return;
+            var index = Array.IndexOf(conflicts.Files.ToArray(), contract.FileName);
             var name = index < 0 ? contract.FileName : $"{Literals.ToText(index + 1)}.{contract.FileName}";
             output.AddSource(name, SourceText.From(ContractWriter.Write(contract), Encoding.UTF8));
+        });
+
+        // The place of a contract is not in its model, because each edit before it would change the model. So it is only looked up when there is a conflict.
+        var duplicates = conflicts.SelectMany(static (conflicts, _) => conflicts.Contracts).Combine(context.CompilationProvider);
+        context.RegisterSourceOutput(duplicates, static (output, value) =>
+        {
+            var ((code, name), compilation) = value;
+            var symbol = DocumentationCommentId.GetFirstSymbolForDeclarationId("T:" + code.Replace("global::", "").Replace("@", ""), compilation);
+            output.ReportDiagnostic(Diagnostic.Create(Diagnostics.DuplicateContract, symbol?.Locations.FirstOrDefault(), name));
         });
 
         // Two contracts can use the same type or the same context, and each error is reported once.
@@ -58,4 +69,12 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
             .WithTrackingName(DiagnosticStep);
         context.RegisterSourceOutput(diagnostics, static (output, diagnostic) => output.ReportDiagnostic(diagnostic.ToDiagnostic()));
     }
+
+    /// <summary>Finds the items with a name that another one has too, without a difference between upper and lower case.</summary>
+    private static IEnumerable<T> FindEqual<T>(IEnumerable<T> items, Func<T, string> getName) =>
+        items.GroupBy(getName, StringComparer.OrdinalIgnoreCase).Where(static group => group.Skip(1).Any()).SelectMany(static group => group).OrderBy(getName, StringComparer.Ordinal);
+
+    /// <param name="Files">The names of generated files that differ only in upper and lower case. The compiler refuses them, so they get a number.</param>
+    /// <param name="Contracts">The interfaces that have the same contract name and version as another one, with this name. They are errors.</param>
+    private sealed record NameConflicts(EquatableArray<string> Files, EquatableArray<(string Interface, string WireName)> Contracts);
 }
