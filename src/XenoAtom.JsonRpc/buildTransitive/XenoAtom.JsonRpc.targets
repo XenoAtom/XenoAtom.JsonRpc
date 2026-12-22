@@ -32,6 +32,17 @@
     <UpToDateCheckInput Include="$(JsonRpcContractsFolder)\*.openrpc.json" />
   </ItemGroup>
 
+  <!--
+    The SDKs for web and worker projects copy each JSON file to the output and publish it. Published contracts are only for the build, so their default PreserveNewest becomes Never here,
+    after the project. Another value of the project stays, such as Always. A folder in wwwroot is chosen to serve the contracts, so nothing changes there.
+  -->
+  <ItemGroup Condition="!$(JsonRpcContractsFolder.StartsWith('wwwroot'))">
+    <Content Update="$(JsonRpcContractsFolder)\*.openrpc.json">
+      <CopyToOutputDirectory Condition="'%(Content.CopyToOutputDirectory)' == 'PreserveNewest'">Never</CopyToOutputDirectory>
+      <CopyToPublishDirectory Condition="'%(Content.CopyToPublishDirectory)' == 'PreserveNewest'">Never</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
   <UsingTask TaskName="XenoAtom.JsonRpc.Build.WriteJsonRpcFiles" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
   <UsingTask TaskName="XenoAtom.JsonRpc.Build.FindRemovedContracts" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
 

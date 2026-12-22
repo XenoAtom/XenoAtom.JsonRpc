@@ -149,6 +149,30 @@ try
     Check(Directory.GetFiles(Path.Combine(other, "obj"), "jsonrpc.stamp", SearchOption.AllDirectories).Length == frameworks.Length, "the targets are transitive");
     Check(Directory.GetDirectories(Path.Combine(other, "obj"), "jsonrpc", SearchOption.AllDirectories).Length == 0, "it has no files");
 
+    Step("Web project");
+    var web = Path.Combine(root, "Web");
+    var webProject = Path.Combine(web, "Web.csproj");
+    const string setting = "<Content Update=\"contracts/*.json\" CopyToPublishDirectory=\"Always\" />";
+    Directory.CreateDirectory(web);
+    WriteProject(web, """<PackageReference Include="XenoAtom.JsonRpc" Version="0.0.1-test" />""");
+    File.WriteAllText(webProject, File.ReadAllText(webProject).Replace("Microsoft.NET.Sdk", "Microsoft.NET.Sdk.Web"));
+    File.WriteAllText(Path.Combine(web, "Web.cs"), Contract.Replace("[JsonRpcContract", "public static class Program { public static void Main() { } }\n\n[JsonRpcContract"));
+    File.WriteAllText(Path.Combine(web, "appsettings.json"), "{}");
+    Build(web, true, "-p:UpdateContracts=true");
+    Check(File.Exists(Path.Combine(web, "contracts", "sample.clock.openrpc.json")), "the contract is published in the project");
+    Check(Publish().SequenceEqual(["appsettings.json"]), "it is not in the output and not in the published application, other files are");
+    File.WriteAllText(webProject, File.ReadAllText(webProject).Replace("<ItemGroup>", "<ItemGroup>" + setting));
+    Check(Publish().SequenceEqual(["appsettings.json", "sample.clock.openrpc.json"]), "unless the project says so");
+
+    string[] Publish()
+    {
+        var folder = Path.Combine(root, "published");
+        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        Run(web, "dotnet", ["publish", "-c", "Release", "-f", frameworks[0], "-o", folder], succeeds: true);
+        Check(Directory.GetFiles(Path.Combine(web, "bin"), "*.openrpc.json", SearchOption.AllDirectories).Length == 0, "the output has no contract");
+        return [.. Directory.GetFiles(folder, "*.json", SearchOption.AllDirectories).Select(static path => Path.GetFileName(path)).Where(static name => name is "appsettings.json" || name.EndsWith(".openrpc.json", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+    }
+
     Step("Clean");
     Build(project, true, "-t:Clean");
     Check(GetTimes().Length == 0 && File.Exists(published), "all files in obj are gone, the published one is not");
