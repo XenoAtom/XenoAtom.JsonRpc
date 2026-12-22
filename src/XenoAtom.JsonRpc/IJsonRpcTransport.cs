@@ -19,7 +19,10 @@ public interface IJsonRpcTransport : IAsyncDisposable
     /// <summary>
     /// Sends a message.
     /// </summary>
-    /// <param name="message">The message. It is valid until the returned task ends. The transport does not dispose its attachments: when they go to another process or to the other side of a pair, they are copied.</param>
+    /// <param name="message">
+    /// The message. Its JSON is valid until the returned task ends. The transport does not dispose its attachments: when they go to another process or to the other side of a pair, they are copied.
+    /// It takes these copies, or a hold of the handles, before this method returns, because the caller of a cancelled call can dispose its attachments while the task still runs.
+    /// </param>
     /// <param name="cancellationToken">Cancelled when the connection ends.</param>
     /// <returns>A task that ends when the message is on its way. After an exception the connection sends nothing more and ends.</returns>
     /// <exception cref="JsonRpcException">

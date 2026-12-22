@@ -25,6 +25,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     private bool _hasMoved;
     private bool _mayHaveRun;
     private bool _isTraced;
+    private TimeSpan _remaining = TimeSpan.MinValue;
     private CancellationTokenRegistration _registration;
 
     internal JsonRpcMethodInfo Method { get; } = method;
@@ -43,6 +44,9 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     /// <summary>Sets whether the method can have run before this call.</summary>
     internal bool MayHaveRun { init => _mayHaveRun = value; }
 
+    /// <summary>Gets how many attachments the answer can have.</summary>
+    internal virtual int MaxAttachments => Method.MaxAttachments;
+
     /// <summary>Gets the name of the method for exceptions.</summary>
     protected virtual string Name => Method.Name;
 
@@ -52,7 +56,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     internal MessageBuffer Message { get; private set; } = message;
 
     /// <summary>Gets how long the call can still take after it has left a connection, or <see langword="null"/> before.</summary>
-    internal TimeSpan? Remaining { get; private set; }
+    internal TimeSpan? Remaining => _remaining == TimeSpan.MinValue ? null : _remaining;
 
     // The connection sets these members under its lock.
 
@@ -105,7 +109,9 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
 
     internal void Fail(JsonRpcException exception)
     {
-        if (TryEnd()) SetException(exception);
+        if (!TryEnd()) return;
+        if (Message.Attachments is null) SetException(exception);
+        else EndAfterHold(() => SetException(exception));
     }
 
     /// <summary>Ends the call with the error that the other side sent.</summary>
@@ -127,6 +133,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         }
         catch (Exception exception)
         {
+            JsonRpcAttachments.Received?.DisposeTaken();
             SetException(CreateUnreadableAnswer(exception));
         }
         return true;
@@ -166,7 +173,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
             Message = old.Copy();
             if (state == BufferSent) old.Release();
         }
-        Remaining = connection.GetRemaining(Due);
+        _remaining = connection.GetRemaining(Due);
         Send(connection);
     }
 
@@ -180,7 +187,8 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     private void Cancel()
     {
         if (!TryEnd()) return;
-        SetCanceled(cancellationToken);
+        if (Message.Attachments is null) SetCanceled(cancellationToken);
+        else EndAfterHold(() => SetCanceled(cancellationToken));
 
         // When the call gets its connection at this moment, JsonRpcConnection.TryAdd sees that the call has ended.
         Volatile.Read(ref Connection)?.Abandon(this);
@@ -235,6 +243,9 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
                 case JsonRpcConnection.AddResult.TooLarge:
                     Refuse(CreateExhausted($"The call of {Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}."));
                     return;
+                case JsonRpcConnection.AddResult.TooManyAttachments:
+                    Refuse(CreateExhausted($"The call of {Name} has more attachments than its contract or its transport allows."));
+                    return;
                 case JsonRpcConnection.AddResult.TooManyCalls:
                     Refuse(CreateExhausted($"The connection has {nameof(JsonRpcOptions.MaxCalls)} open calls."));
                     return;
@@ -245,6 +256,12 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
                     throw new UnreachableException();
             }
         }
+    }
+
+    /// <summary>Ends the task of a call with attachments. Its caller can dispose them then, so this waits while the transport takes them.</summary>
+    private void EndAfterHold(Action end)
+    {
+        if (!Message.Attachments!.TryDefer(end)) end();
     }
 
     private void Refuse(JsonRpcException exception)

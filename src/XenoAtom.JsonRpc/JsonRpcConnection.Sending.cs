@@ -43,6 +43,7 @@ public sealed partial class JsonRpcConnection
         TooLarge,
         TooManyCalls,
         TooManyBytes,
+        TooManyAttachments,
     }
 
     /// <summary>
@@ -53,9 +54,11 @@ public sealed partial class JsonRpcConnection
         var isOneWay = call.Method.IsOneWay;
         OutgoingMessage message;
         bool isSender, isTimerNeeded;
+        var maxAttachments = call.Message.Attachments is null ? 0 : GetMaxAttachments(call.Method);
         lock (_gate)
         {
             if (_hasEnded) return AddResult.Ended;
+            if (call.Message.Attachments is { } attachments && attachments.Count > maxAttachments) return AddResult.TooManyAttachments;
             if (call.IsCounted && _openCallCount >= Options.MaxCalls) return AddResult.TooManyCalls;
 
             var id = _lastId + 1;
@@ -168,7 +171,7 @@ public sealed partial class JsonRpcConnection
             ValueTask sending;
             try
             {
-                sending = _transport.SendAsync(new JsonRpcMessage(message.Buffer.Memory), _transportToken);
+                sending = message.Buffer.Attachments is null ? _transport.SendAsync(new JsonRpcMessage(message.Buffer.Memory), _transportToken) : SendAttachments(message);
                 if (!sending.IsCompleted)
                 {
                     _ = WaitAndSendAsync(sending, message);
@@ -189,6 +192,21 @@ public sealed partial class JsonRpcConnection
                 ThreadPool.UnsafeQueueUserWorkItem(static state => state.Connection.Send(state.Message), (Connection: this, Message: message), preferLocal: false);
                 return;
             }
+        }
+    }
+
+    private ValueTask SendAttachments(in OutgoingMessage message)
+    {
+        // A call that has just ended is not sent anymore.
+        var attachments = message.Buffer.Attachments!;
+        if (!attachments.TryHold(message.Call)) return default;
+        try
+        {
+            return _transport.SendAsync(new JsonRpcMessage(message.Buffer.Memory, attachments.Items), _transportToken);
+        }
+        finally
+        {
+            attachments.EndHold();
         }
     }
 
@@ -229,6 +247,7 @@ public sealed partial class JsonRpcConnection
     /// <summary>Ends the connection after it has read what the other side sent before. The buffer does not go back to the pool, because a receiver may still read it.</summary>
     private void OnSendFailed(in OutgoingMessage message, Exception exception)
     {
+        message.Buffer.Attachments?.Release();
         lock (_gate)
         {
             _hasSendFailed = true;

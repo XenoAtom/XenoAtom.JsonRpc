@@ -41,7 +41,7 @@ public class CallBenchmarks
         var id = envelope.Id;
         call.Release();
 
-        var answer = MessageWriter.WriteResult(id, sum, JsonRpcTypes.Int32);
+        var answer = MessageWriter.WriteResult(id, sum, JsonRpcTypes.Int32, null);
         json = answer.Memory.Span;
         Envelope.TryRead(json, 32, out envelope);
         var result = JsonSerializer.Deserialize(json[envelope.Result], JsonRpcTypes.Int32);

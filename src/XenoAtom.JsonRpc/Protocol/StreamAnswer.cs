@@ -61,8 +61,11 @@ internal ref struct StreamAnswer
     }
 
     /// <summary>Reads the values.</summary>
+    /// <param name="type">Reads a value.</param>
+    /// <param name="canBeNull">Whether a value can be <see langword="null"/>.</param>
+    /// <param name="attachmentEnds">How many attachments were taken after each value, or <see langword="null"/> when the message has none.</param>
     /// <exception cref="JsonException">The answer or one of its values is not valid.</exception>
-    internal readonly List<T> ReadValues<T>(JsonTypeInfo<T> type, bool canBeNull)
+    internal readonly List<T> ReadValues<T>(JsonTypeInfo<T> type, bool canBeNull, List<int>? attachmentEnds)
     {
         if (!IsValid) throw new JsonException("The answer has no values of a stream.");
         var values = new List<T>();
@@ -75,6 +78,7 @@ internal ref struct StreamAnswer
             var value = JsonSerializer.Deserialize(ref reader, type);
             if (value is null && !canBeNull) throw new JsonException("A value is null.");
             values.Add(value!);
+            attachmentEnds?.Add(JsonRpcAttachments.Received!.TakenCount);
         }
         return values;
     }

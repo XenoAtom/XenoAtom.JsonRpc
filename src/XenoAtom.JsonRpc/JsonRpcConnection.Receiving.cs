@@ -59,13 +59,21 @@ public sealed partial class JsonRpcConnection
                     return;
                 }
 
-                var isJson = Envelope.TryRead(message.Json.Span, Options.MaxDepth, out var envelope);
-                var method = isJson ? FindMethod(message.Json.Span, envelope) : null;
-                if (method is not null && _contextSwitch is { IsNeeded: true }) await _contextSwitch;
+                var attachments = message.Attachments.Count > 0 ? new ReceivedAttachments(this, message.Attachments) : null;
+                try
+                {
+                    var isJson = Envelope.TryRead(message.Json.Span, Options.MaxDepth, out var envelope);
+                    var method = isJson ? FindMethod(message.Json.Span, envelope) : null;
+                    if (method is not null && _contextSwitch is { IsNeeded: true }) await _contextSwitch;
 
-                if (isJson) Process(message.Json.Span, envelope, method);
-                else EndAfterParseError();
-                if (message.Attachments.Count > 0) DisposeAttachments(message.Attachments);
+                    if (!isJson) EndAfterParseError();
+                    else if (attachments is null && JsonRpcAttachments.Received is null) Process(message.Json.Span, envelope, method, 0);
+                    else ProcessWithAttachments(message.Json.Span, envelope, method, attachments);
+                }
+                finally
+                {
+                    attachments?.DisposeRest();
+                }
 
                 if (Pause() is { } pause) await pause.ConfigureAwait(false);
                 if (Volatile.Read(ref _isTransportDisposed)) return;
@@ -98,15 +106,29 @@ public sealed partial class JsonRpcConnection
     private static ReadOnlySpan<byte> GetMethodName(ReadOnlySpan<byte> json, in Envelope envelope)
         => envelope.EscapedMethod is null ? json[envelope.Method] : System.Text.Encoding.UTF8.GetBytes(envelope.EscapedMethod);
 
-    private void Process(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method)
+    /// <summary>Reads a message with attachments, or one without them inside of one with them: the memory transport delivers an answer while it is sent.</summary>
+    private void ProcessWithAttachments(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method, ReceivedAttachments? attachments)
+    {
+        var previous = JsonRpcAttachments.SetReceived(attachments);
+        try
+        {
+            Process(json, envelope, method, attachments?.Count ?? 0);
+        }
+        finally
+        {
+            JsonRpcAttachments.SetReceived(previous);
+        }
+    }
+
+    private void Process(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method, int attachmentCount)
     {
         if (envelope.IsAnswer)
         {
-            ProcessAnswer(json, envelope);
+            ProcessAnswer(json, envelope, attachmentCount);
         }
         else if (method is not null)
         {
-            ProcessCall(json, envelope, method);
+            ProcessCall(json, envelope, method, attachmentCount);
         }
         else if (!envelope.IsValidCall || envelope.IsTooDeep)
         {
@@ -123,7 +145,7 @@ public sealed partial class JsonRpcConnection
         }
     }
 
-    private void ProcessAnswer(ReadOnlySpan<byte> json, in Envelope envelope)
+    private void ProcessAnswer(ReadOnlySpan<byte> json, in Envelope envelope, int attachmentCount)
     {
         PendingCall? call;
         lock (_gate)
@@ -141,11 +163,11 @@ public sealed partial class JsonRpcConnection
             }
         }
 
-        if (!envelope.IsValidAnswer)
+        if (!envelope.IsValidAnswer || (call is not null && attachmentCount > call.MaxAttachments))
         {
             call?.FailUnreadableAnswer();
 
-            // It can be only too deep, and has still opened a stream.
+            // It can be only too deep or have too many attachments, and has still opened a stream.
             if ((call is null || call.Method.IsStream) && !envelope.HasError) AbortLateStream(json[envelope.Result]);
         }
         else if (!envelope.HasError)
@@ -162,7 +184,7 @@ public sealed partial class JsonRpcConnection
         }
     }
 
-    private void ProcessCall(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod served)
+    private void ProcessCall(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod served, int attachmentCount)
     {
         var method = served.Method;
         var call = new JsonRpcCall(this, method, envelope.HasId, envelope.Id);
@@ -188,6 +210,12 @@ public sealed partial class JsonRpcConnection
         if (method.Permission is not null && Options.Authorize is not null && !IsAllowed(method, method.Permission))
         {
             call.Fail(new JsonRpcException(JsonRpcErrorCodes.Denied, "Denied") { Permission = method.Permission });
+            return;
+        }
+
+        if (attachmentCount > method.MaxAttachments)
+        {
+            call.Fail(new JsonRpcException(JsonRpcErrorCodes.Exhausted, "Too many attachments"));
             return;
         }
 
@@ -344,10 +372,31 @@ public sealed partial class JsonRpcConnection
     /// </summary>
     internal bool IsOnContext => Options.Context is not null;
 
-    private static void DisposeAttachments(IReadOnlyList<IDisposable> attachments)
+    /// <summary>Disposes each attachment once, also when a message has the same one twice.</summary>
+    internal void DisposeAttachments(IReadOnlyList<IDisposable> attachments)
     {
-        foreach (var attachment in attachments) attachment.Dispose();
+        for (var i = 0; i < attachments.Count; i++)
+        {
+            var isFirst = true;
+            for (var j = 0; j < i && isFirst; j++) isFirst = !ReferenceEquals(attachments[i], attachments[j]);
+            if (!isFirst) continue;
+            try
+            {
+                attachments[i].Dispose();
+            }
+            catch (Exception exception)
+            {
+                ReportFailure(null, exception);
+            }
+        }
     }
+
+    /// <summary>Creates the attachments for an answer.</summary>
+    /// <returns><see langword="null"/> when the method has none.</returns>
+    internal MessageAttachments? CreateAttachments(JsonRpcMethodInfo method) => method.MaxAttachments > 0 ? new MessageAttachments(this) : null;
+
+    /// <summary>Gets how many attachments an answer can have.</summary>
+    internal int GetMaxAttachments(JsonRpcMethodInfo method) => Math.Min(method.MaxAttachments, _transport.MaxAttachments);
 
     /// <summary>
     /// Moves the read loop to <see cref="JsonRpcOptions.Context"/>. It is awaited itself, because a task does not continue directly when its thread has a <see cref="SynchronizationContext"/>.

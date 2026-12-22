@@ -84,6 +84,9 @@ public sealed class JsonRpcCall
                 var missing = all & ~seen & ~Method.OptionalParameters;
                 if (missing != 0) throw new ParameterException($"The parameter '{Method.Parameters[BitOperations.TrailingZeroCount(missing)]}' is missing");
                 _areParametersRead = true;
+
+                // The service can call other ones, whose messages have no part in these attachments.
+                if (Method.MaxAttachments > 0) JsonRpcAttachments.SetReceived(null);
                 index = -1;
                 return false;
             case JsonTokenType.PropertyName:
@@ -197,16 +200,20 @@ public sealed class JsonRpcCall
         }
         catch (ParameterException exception) when (!_areParametersRead)
         {
+            JsonRpcAttachments.Received?.DisposeTaken();
             Fail(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message, exception));
         }
         catch (Exception exception) when (!_areParametersRead && exception is JsonException or FormatException or InvalidOperationException or OverflowException or NotSupportedException)
         {
+            JsonRpcAttachments.Received?.DisposeTaken();
+
             // System.Text.Json throws NotSupportedException for an abstract type without "$type". The text of the exception can name types of the service, so it stays here.
             var name = _position > 0 ? $"The parameter '{Method.Parameters[_position - 1]}' has a wrong value" : "The parameters are not valid";
             Fail(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, name, exception));
         }
         catch (Exception exception) when (!_hasReturned)
         {
+            if (!_areParametersRead) JsonRpcAttachments.Received?.DisposeTaken();
             Fail(exception);
         }
     }
@@ -276,20 +283,23 @@ public sealed class JsonRpcCall
 
     private void Complete<T>(T result, JsonTypeInfo<T> type)
     {
-        if (!HasId || Volatile.Read(ref _isAnswered) != 0)
+        // Only the JSON tells which attachments a result has, so it is also written when nobody gets it. TryComplete disposes them then.
+        if ((!HasId || Volatile.Read(ref _isAnswered) != 0) && Method.MaxAttachments == 0)
         {
             End(null, null);
             return;
         }
 
+        var attachments = _connection.CreateAttachments(Method);
         MessageBuffer answer;
         try
         {
             if (result is null && !Method.HasNullableResult) throw new InvalidOperationException($"The service returned null for {Method.Name}, whose result cannot be null.");
-            answer = MessageWriter.WriteResult(_id, result, type);
+            answer = MessageWriter.WriteResult(_id, result, type, attachments);
         }
         catch (Exception exception)
         {
+            attachments?.Release();
             Fail(exception);
             return;
         }
@@ -298,6 +308,11 @@ public sealed class JsonRpcCall
         {
             answer.Release();
             Fail(new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The result of {Method.Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}"));
+        }
+        else if (answer.Attachments is { } results && results.Count > _connection.GetMaxAttachments(Method))
+        {
+            answer.Release();
+            Fail(new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The result of {Method.Name} has more attachments than its contract or its transport allows"));
         }
         else
         {

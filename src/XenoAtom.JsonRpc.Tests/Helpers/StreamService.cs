@@ -89,6 +89,17 @@ internal sealed class TestStream<T> : IAsyncEnumerable<T>, IAsyncEnumerator<T>
 
     public void Fail(Exception exception) => Add((false, default!, exception));
 
+    /// <summary>Takes the values that nobody asked for.</summary>
+    public T[] TakeRest()
+    {
+        lock (_gate)
+        {
+            var rest = _items.Where(static item => item.HasValue).Select(static item => item.Value).ToArray();
+            _items.Clear();
+            return rest;
+        }
+    }
+
     public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
     {
         Token = cancellationToken;

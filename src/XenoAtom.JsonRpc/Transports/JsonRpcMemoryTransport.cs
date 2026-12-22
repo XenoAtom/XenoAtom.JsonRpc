@@ -17,22 +17,21 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
     private readonly Direction _outgoing;
     private readonly Direction _incoming;
 
-    private JsonRpcMemoryTransport(Direction outgoing, Direction incoming)
+    private readonly Func<IDisposable, IDisposable>? _copyAttachment;
+
+    private JsonRpcMemoryTransport(Direction outgoing, Direction incoming, int maxAttachments, Func<IDisposable, IDisposable>? copyAttachment)
     {
         _outgoing = outgoing;
         _incoming = incoming;
+        _copyAttachment = copyAttachment;
+        MaxAttachments = maxAttachments;
     }
 
     /// <summary>
     /// Creates two transports. What one sends, the other one receives. They carry no attachments.
     /// </summary>
     /// <returns>The two sides.</returns>
-    public static (IJsonRpcTransport One, IJsonRpcTransport Two) CreatePair()
-    {
-        var first = new Direction();
-        var second = new Direction();
-        return (new JsonRpcMemoryTransport(first, second), new JsonRpcMemoryTransport(second, first));
-    }
+    public static (IJsonRpcTransport One, IJsonRpcTransport Two) CreatePair() => Create(0, null);
 
     /// <summary>
     /// Creates two transports that carry attachments.
@@ -40,15 +39,23 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
     /// <param name="maxAttachments">How many attachments one message can carry.</param>
     /// <param name="copyAttachment">Makes the copy that the other side gets, as a socket does with a file descriptor. Each side disposes its own.</param>
     /// <returns>The two sides.</returns>
-    public static (IJsonRpcTransport One, IJsonRpcTransport Two) CreatePair(int maxAttachments, Func<IDisposable, IDisposable> copyAttachment) => throw new NotImplementedException();
+    public static (IJsonRpcTransport One, IJsonRpcTransport Two) CreatePair(int maxAttachments, Func<IDisposable, IDisposable> copyAttachment)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxAttachments);
+        ArgumentNullException.ThrowIfNull(copyAttachment);
+        return Create(maxAttachments, copyAttachment);
+    }
 
     /// <inheritdoc />
-    public int MaxAttachments => 0;
+    public int MaxAttachments { get; }
 
     /// <inheritdoc />
     /// <remarks>A message to a side that has closed is lost, as with a socket. The end then comes from <see cref="ReceiveAsync"/>.</remarks>
     public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
-        => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : _outgoing.SendAsync(message);
+    {
+        if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled(cancellationToken);
+        return _outgoing.SendAsync(message.Attachments.Count == 0 ? message : message with { Attachments = CopyAttachments(message.Attachments) });
+    }
 
     /// <inheritdoc />
     /// <remarks>Only <see cref="DisposeAsync"/> of one of the sides ends a receive that waits, and not the token.</remarks>
@@ -61,6 +68,39 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         _outgoing.Close(isSender: true);
         _incoming.Close(isSender: false);
         return ValueTask.CompletedTask;
+    }
+
+    private static (IJsonRpcTransport One, IJsonRpcTransport Two) Create(int maxAttachments, Func<IDisposable, IDisposable>? copyAttachment)
+    {
+        var first = new Direction();
+        var second = new Direction();
+        return (new JsonRpcMemoryTransport(first, second, maxAttachments, copyAttachment), new JsonRpcMemoryTransport(second, first, maxAttachments, copyAttachment));
+    }
+
+    private IDisposable[] CopyAttachments(IReadOnlyList<IDisposable> attachments)
+    {
+        if (attachments.Count > MaxAttachments) throw CreateNotSent($"The message has more than {MaxAttachments} attachments.", null);
+        var copies = new IDisposable[attachments.Count];
+        for (var i = 0; i < copies.Length; i++)
+        {
+            try
+            {
+                copies[i] = _copyAttachment!(attachments[i]) ?? throw new InvalidOperationException("The copy is null.");
+            }
+            catch (Exception exception)
+            {
+                DisposeCopies(copies.AsSpan(0, i));
+                throw CreateNotSent("An attachment cannot be copied.", exception);
+            }
+        }
+        return copies;
+
+        static JsonRpcException CreateNotSent(string message, Exception? inner) => new(JsonRpcErrorCodes.Unavailable, message, inner);
+    }
+
+    private static void DisposeCopies(ReadOnlySpan<IDisposable> copies)
+    {
+        foreach (var copy in copies) copy.Dispose();
     }
 
     /// <summary>
@@ -100,12 +140,14 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         {
             var isReceived = false;
             var isTooLarge = false;
+            var isLost = false;
+            Exception? exception = null;
             lock (_gate)
             {
-                ObjectDisposedException.ThrowIf(_isSenderDisposed, typeof(JsonRpcMemoryTransport));
-                if (_isClosed) return ValueTask.CompletedTask;
-                if (_state != State.Empty || _isSendInUse) throw new InvalidOperationException("The previous message is still being sent. Await each SendAsync before the next one.");
-                if (_isReceiverWaiting)
+                if (_isSenderDisposed) exception = new ObjectDisposedException(nameof(JsonRpcMemoryTransport));
+                else if (_isClosed) isLost = true;
+                else if (_state != State.Empty || _isSendInUse) exception = new InvalidOperationException("The previous message is still being sent. Await each SendAsync before the next one.");
+                else if (_isReceiverWaiting)
                 {
                     _isReceiverWaiting = false;
                     isReceived = true;
@@ -119,6 +161,9 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
                 }
             }
 
+            if (isLost || isTooLarge || exception is not null) DisposeCopies(message);
+            if (exception is not null) throw exception;
+            if (isLost) return ValueTask.CompletedTask;
             if (isTooLarge) _receive.SetException(CreateTooLarge());
             else if (isReceived) _receive.SetResult(message);
 
@@ -138,6 +183,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         internal ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes)
         {
             var isSent = false;
+            JsonRpcMessage? tooLarge = null;
             ValueTask<JsonRpcMessage?> result;
             lock (_gate)
             {
@@ -162,6 +208,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
                         _state = State.Empty;
                         isSent = _isSenderWaiting;
                         _isSenderWaiting = false;
+                        tooLarge = message;
                         result = ValueTask.FromException<JsonRpcMessage?>(CreateTooLarge());
                     }
                     else
@@ -179,6 +226,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
                 }
             }
 
+            if (tooLarge is { } lost) DisposeCopies(lost);
             if (isSent) _send.SetResult(true);
             return result;
         }
@@ -186,6 +234,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         internal void Close(bool isSender)
         {
             bool isReceiverWaiting, isSenderWaiting, isTaken;
+            JsonRpcMessage lost;
             lock (_gate)
             {
                 _isSenderDisposed |= isSender;
@@ -197,9 +246,11 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
                 _isSenderWaiting = false;
                 isTaken = _state == State.Taken;
                 if (!isTaken) _state = State.Empty;
+                lost = _message;
                 _message = default;
             }
 
+            DisposeCopies(lost);
             if (isReceiverWaiting) _receive.SetResult(null);
             if (!isSenderWaiting) return;
             if (isTaken) _send.SetException(CreateClosed());
@@ -227,6 +278,13 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         ValueTaskSourceStatus IValueTaskSource.GetStatus(short token) => _send.GetStatus(token);
 
         void IValueTaskSource.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => _send.OnCompleted(continuation, state, token, flags);
+
+        /// <summary>Disposes the attachments of a message that the receiver does not get.</summary>
+        private static void DisposeCopies(in JsonRpcMessage message)
+        {
+            // It is null in the default value.
+            if (message.Attachments is IDisposable[] copies) JsonRpcMemoryTransport.DisposeCopies(copies);
+        }
 
         private static JsonRpcException CreateTooLarge() => new(JsonRpcErrorCodes.Exhausted, "The message is too large");
 
