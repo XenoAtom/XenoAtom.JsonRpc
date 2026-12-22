@@ -28,7 +28,7 @@ internal sealed class ContractError(string code, string message, int line)
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
-/// <item><description><c>JRPC101</c>: a change that breaks programs. One error for each change.</description></item>
+/// <item><description><c>JRPC101</c>: a change that breaks programs. One error for each change. Also when the project has no such contract any more, see <see cref="CheckRemoved"/>.</description></item>
 /// <item><description>
 /// <c>JRPC102</c>: only other changes, but the minor version is not higher. One error for all changes, because one number solves them. Also when the minor version went down,
 /// even without a change: a version that was published once is never another one.
@@ -56,7 +56,7 @@ internal static class PublishedContract
             if (oldName != name || oldMajor != major) return [new ContractError("JRPC103", $"This file describes '{oldName}' {oldMajor}.{oldMinor}, but its name is that of '{name}' {major}.{minor}.", 1)];
             return Check(published, name, major, minor, oldMinor, ContractComparer.Compare(oldDocument.RootElement, newDocument.RootElement));
         }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException)
+        catch (Exception exception) when (IsUnreadable(exception))
         {
             // Not written by this library, or a merge that went wrong
             var line = exception is JsonException { LineNumber: { } number } ? (int)number + 1 : 1;
@@ -65,6 +65,29 @@ internal static class PublishedContract
         finally
         {
             oldDocument?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Finds the error of a published file that belongs to no contract of the project: the contract was removed, or it has another name now.
+    /// </summary>
+    /// <param name="fileName">The name of the file.</param>
+    /// <param name="published">Its text.</param>
+    /// <returns>The error, or null when this library has not written the file: another description or a damaged one, of which nobody knows what it was.</returns>
+    public static ContractError? CheckRemoved(string fileName, string published)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(published);
+            var (name, major, _) = GetVersion(document.RootElement);
+            var wireName = major == 1 ? name : $"{name}.v{major}";
+            if (!string.Equals(fileName, wireName + ".openrpc.json", StringComparison.OrdinalIgnoreCase)) return null;
+            if (document.RootElement.GetProperty("methods").EnumerateArray().Any(method => !GetText(method, "name").StartsWith(wireName + "/", StringComparison.Ordinal))) return null;
+            return new ContractError("JRPC101", $"The project has no contract '{name}' {major}.x any more. This breaks programs that use it: restore it, or delete this file when it is no longer offered.", FindLine(published, ["\"title\":"]));
+        }
+        catch (Exception exception) when (IsUnreadable(exception))
+        {
+            return null;
         }
     }
 
@@ -91,13 +114,18 @@ internal static class PublishedContract
         return [];
     }
 
+    /// <summary>Gets whether reading a file failed because it is not a description of this library.</summary>
+    private static bool IsUnreadable(Exception exception) => exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException or ArgumentException;
+
     private static (string Name, int Major, int Minor) GetVersion(JsonElement contract)
     {
         var info = contract.GetProperty("info");
-        var version = info.GetProperty("version").GetString()!.Split('.');
+        var version = GetText(info, "version").Split('.');
         if (version.Length != 2) throw new FormatException("The version needs a major and a minor number.");
-        return (info.GetProperty("title").GetString()!, int.Parse(version[0], NumberStyles.None, CultureInfo.InvariantCulture), int.Parse(version[1], NumberStyles.None, CultureInfo.InvariantCulture));
+        return (GetText(info, "title"), int.Parse(version[0], NumberStyles.None, CultureInfo.InvariantCulture), int.Parse(version[1], NumberStyles.None, CultureInfo.InvariantCulture));
     }
+
+    private static string GetText(JsonElement value, string name) => value.GetProperty(name).GetString() ?? throw new FormatException($"The member '{name}' is null.");
 
     /// <summary>Finds the line of the last text that comes after the ones before it. The file can have another format, then the line is less exact.</summary>
     private static int FindLine(string text, string[] place)

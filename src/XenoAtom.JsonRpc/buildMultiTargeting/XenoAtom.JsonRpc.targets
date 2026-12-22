@@ -1,0 +1,4 @@
+<Project>
+  <!-- NuGet imports this file for the build of a project that starts those for its target frameworks, and the other one for each of these. -->
+  <Import Project="..\buildTransitive\XenoAtom.JsonRpc.targets" />
+</Project>
