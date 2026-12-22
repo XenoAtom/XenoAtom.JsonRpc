@@ -30,7 +30,7 @@ internal sealed class ContractWriter
     private ContractWriter(ContractModel contract)
     {
         _contract = contract;
-        foreach (var type in contract.Types.Where(static type => type.Converter is not null)) _converters.Add(type.Code, "s_converter" + (_converters.Count + 1));
+        foreach (var type in contract.Types.Where(static type => type.Shape is TypeShape.Attachment or TypeShape.Enum)) _converters.Add(type.Code, "s_converter" + (_converters.Count + 1));
         _methods = contract.Methods.Select(method => new MethodCode(method, this)).ToList();
     }
 
@@ -178,7 +178,13 @@ internal sealed class ContractWriter
         if (_jsonFields.Count == 0) return;
         Line("private static class Json");
         Open();
-        foreach (var type in _contract.Types.Where(static type => type.Converter is not null)) Line($"private static readonly {type.Converter} {_converters[type.Code]} = new();");
+        foreach (var type in _contract.Types.Where(type => _converters.ContainsKey(type.Code)))
+        {
+            Line(type.Shape == TypeShape.Enum
+                ? $"private static readonly global::System.Text.Json.Serialization.JsonConverter<{type.Code}> {_converters[type.Code]} = {Generated}JsonRpcTypes.Enum<{type.Code}>();"
+                : $"private static readonly {type.Converter} {_converters[type.Code]} = new();");
+        }
+
         var converters = string.Concat(_converters.Values.Select(static converter => ", " + converter));
         if (_usesRequests) Line($"private static readonly global::System.Text.Json.JsonSerializerOptions s_requests = {Generated}JsonRpcTypes.ForRequests({_contract.JsonContext}.Default{converters});");
         if (_usesAnswers) Line($"private static readonly global::System.Text.Json.JsonSerializerOptions s_answers = {Generated}JsonRpcTypes.ForAnswers({_contract.JsonContext}.Default{converters});");

@@ -21,15 +21,15 @@ public static class JsonRpcTypes
 
     /// <summary>Makes the settings for parameters.</summary>
     /// <param name="context">The context of the contract. Only its settings that the source generator allows have an effect: the others must not change the messages.</param>
-    /// <param name="attachments">The converters of the attachments that the types contain.</param>
+    /// <param name="converters">The converters of the attachments and, from <see cref="Enum{T}"/>, of the enums that the types contain.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
-    public static JsonSerializerOptions ForRequests(JsonSerializerContext context, params JsonConverter[] attachments) => CreateOptions(context, attachments, JsonUnmappedMemberHandling.Disallow);
+    public static JsonSerializerOptions ForRequests(JsonSerializerContext context, params JsonConverter[] converters) => CreateOptions(context, converters, JsonUnmappedMemberHandling.Disallow);
 
     /// <summary>Makes the settings for results and the values of streams.</summary>
     /// <param name="context">The context of the contract. Only its settings that the source generator allows have an effect: the others must not change the messages.</param>
-    /// <param name="attachments">The converters of the attachments that the types contain.</param>
+    /// <param name="converters">The converters of the attachments and, from <see cref="Enum{T}"/>, of the enums that the types contain.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
-    public static JsonSerializerOptions ForAnswers(JsonSerializerContext context, params JsonConverter[] attachments) => CreateOptions(context, attachments, JsonUnmappedMemberHandling.Skip);
+    public static JsonSerializerOptions ForAnswers(JsonSerializerContext context, params JsonConverter[] converters) => CreateOptions(context, converters, JsonUnmappedMemberHandling.Skip);
 
     /// <summary>Gets how a type is read and written.</summary>
     /// <typeparam name="T">The type. The context of the settings has a <see cref="JsonSerializableAttribute"/> for it.</typeparam>
@@ -50,6 +50,11 @@ public static class JsonRpcTypes
         ArgumentNullException.ThrowIfNull(converter);
         return Get<T>(CreateOptions(new AttachmentResolver<T>(converter)));
     }
+
+    /// <summary>Gets the converter of an enum for <see cref="ForRequests"/> and <see cref="ForAnswers"/>. It reads and writes only values that the enum has, also for a property or a type with a converter of its own.</summary>
+    /// <typeparam name="T">The enum.</typeparam>
+    /// <returns>The converter.</returns>
+    public static JsonConverter<T> Enum<T>() where T : struct, Enum => new EnumConverter<T>();
 
     /// <summary>Gets how the value type <typeparamref name="T"/> is read and written when it can be <see langword="null"/>.</summary>
     /// <typeparam name="T">The value type.</typeparam>
@@ -125,13 +130,21 @@ public static class JsonRpcTypes
         return options;
     }
 
-    private static JsonSerializerOptions CreateOptions(JsonSerializerContext context, JsonConverter[] attachments, JsonUnmappedMemberHandling unknownMembers)
+    private static JsonSerializerOptions CreateOptions(JsonSerializerContext context, JsonConverter[] converters, JsonUnmappedMemberHandling unknownMembers)
     {
         ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(attachments);
+        ArgumentNullException.ThrowIfNull(converters);
+        var enums = converters.OfType<IEnumConverter>().ToArray();
         var options = new JsonSerializerOptions(context.Options)
         {
-            TypeInfoResolver = context,
+            // A converter of the settings is used before the one of a type, but not before the one of a property.
+            TypeInfoResolver = enums.Length == 0 ? context : context.WithAddedModifier(type =>
+            {
+                foreach (var property in type.Properties)
+                {
+                    foreach (var converter in enums) converter.Replace(property);
+                }
+            }),
             // ContextChecker of the source generator accepts these settings in a context, because they are set here.
             UnmappedMemberHandling = unknownMembers,
             RespectNullableAnnotations = true,
@@ -143,7 +156,7 @@ public static class JsonRpcTypes
             // The members of a JSON object have no order, so the discriminator of a derived type can come last. Types without one are read as before.
             AllowOutOfOrderMetadataProperties = true,
         };
-        foreach (var attachment in attachments) options.Converters.Add(attachment);
+        foreach (var converter in converters) options.Converters.Add(converter);
         options.MakeReadOnly();
         return options;
     }
