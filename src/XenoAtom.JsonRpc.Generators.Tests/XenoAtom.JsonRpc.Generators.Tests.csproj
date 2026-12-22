@@ -12,6 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.JsonRpc.Build\XenoAtom.JsonRpc.Build.csproj" />
     <ProjectReference Include="..\XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" />
     <ProjectReference Include="..\XenoAtom.JsonRpc\XenoAtom.JsonRpc.csproj" />
   </ItemGroup>
