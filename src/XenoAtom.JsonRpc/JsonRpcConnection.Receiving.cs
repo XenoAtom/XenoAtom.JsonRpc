@@ -22,6 +22,9 @@ public sealed partial class JsonRpcConnection
     private int _serviceCallCount;
     private long _lastStarted;
 
+    /// <summary>Whether the read loop runs.</summary>
+    private bool _isReading;
+
     /// <summary>Ends when the other side has read enough of its answers.</summary>
     private TaskCompletionSource? _pause;
 
@@ -47,7 +50,7 @@ public sealed partial class JsonRpcConnection
                 var received = await _transport.ReceiveAsync(Options.MaxMessageBytes, _transportToken).ConfigureAwait(false);
                 if (received is not { } message)
                 {
-                    End(null, null, isTransportUsable: false);
+                    End(null, null, EndMode.Dispose);
                     return;
                 }
 
@@ -66,11 +69,17 @@ public sealed partial class JsonRpcConnection
         catch (JsonRpcException exception)
         {
             // A message that is too large, for example. The other side can still read the reason.
-            End(exception, exception, isTransportUsable: true);
+            bool hasSendFailed;
+            lock (_gate)
+            {
+                _isReading = false;
+                hasSendFailed = _hasSendFailed;
+            }
+            End(exception, exception, hasSendFailed ? EndMode.Dispose : EndMode.Tell);
         }
         catch (Exception exception)
         {
-            End(CreateTransportFailure(exception), null, isTransportUsable: false);
+            End(CreateTransportFailure(exception), null, EndMode.Dispose);
         }
     }
 
@@ -187,7 +196,7 @@ public sealed partial class JsonRpcConnection
         {
             long? last = null;
             var reason = parameters.IsEmpty ? null : ErrorReader.Read(parameters, mayHaveRun: false, out last);
-            End(reason, reason, isTransportUsable: false, isReasonOfOtherSide: true, last);
+            EndByOtherSide(reason, last);
         }
         else if (!name.StartsWith("$/"u8))
         {
@@ -201,7 +210,7 @@ public sealed partial class JsonRpcConnection
     {
         var exception = new JsonRpcException(JsonRpcErrorCodes.ParseError, "The message is not JSON");
         Post(WriteError(null, exception));
-        End(exception, exception, isTransportUsable: true);
+        End(exception, exception, Volatile.Read(ref _hasSendFailed) ? EndMode.Dispose : EndMode.Tell);
     }
 
     /// <summary>Counts a call before its method starts.</summary>

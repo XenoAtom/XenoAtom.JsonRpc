@@ -181,6 +181,7 @@ public sealed class RobustnessTests
         {
             var gates = new ConcurrentQueue<TaskCompletionSource<int>>();
             var time = new ManualTime();
+            FailingTransport transport = null!;
             var pair = new Pair(new HandWrittenService
             {
                 Add = (_, _, cancel) =>
@@ -190,7 +191,7 @@ public sealed class RobustnessTests
                     gates.Enqueue(gate);
                     return new ValueTask<int>(gate.Task);
                 },
-            }, clientOptions: new JsonRpcOptions { TimeProvider = time });
+            }, clientOptions: new JsonRpcOptions { TimeProvider = time }, wrapClient: inner => transport = new FailingTransport(inner));
             using var source = new CancellationTokenSource();
             var calls = new List<Task>();
             for (var i = 0; i < 4; i++) calls.Add(pair.Client.AddAsync(i, 0, i % 2 == 0 ? source.Token : default).AsTask());
@@ -201,12 +202,14 @@ public sealed class RobustnessTests
                 () => { foreach (var gate in gates) gate.TrySetResult(1); },
                 source.Cancel,
                 () => { if (round % 3 != 0) time.Advance(TimeSpan.FromSeconds(3)); },
-                () => { if (round % 4 == 0) _ = pair.ClientConnection.CloseAsync(); else if (round % 4 == 1) _ = pair.ServiceConnection.CloseAsync(); },
+                () => { if (round % 4 == 0) _ = pair.ClientConnection.CloseAsync(); else if (round % 4 == 1) _ = pair.ServiceConnection.CloseAsync(); else if (round % 4 == 2) transport.Fail(isRefusing: round % 8 == 2); },
                 () => { lock (calls) calls.Add(pair.Client.LogAsync("a", null, source.Token).AsTask()); },
             }.Select(action => Task.Factory.StartNew(() => { barrier.SignalAndWait(); action(); }, default, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
             await Task.WhenAll(racers).WaitAsync(Expect.Limit);
             foreach (var gate in gates) gate.TrySetResult(1);
 
+            // The other side does not close, so only the limit ends the calls after a failed send.
+            time.Advance(TimeSpan.FromSeconds(1));
             foreach (var call in calls)
             {
                 try
@@ -280,6 +283,70 @@ public sealed class RobustnessTests
                 {
                     current = new Pair(new HandWrittenService { Add = async (left, right, _) => { if (left % 16 == 0) await Task.Yield(); return left + right; } });
                 }
+                return current.ClientConnection;
+            }
+        }
+    }
+
+    [TestMethod]
+    [Timeout(120_000)]
+    public async Task CallsRunAtMostOnceWhileSendsFail()
+    {
+        // Each call has a number. The services count how often it ran, and this must fit to what its caller was told.
+        const int threadCount = 8;
+        const int callCount = 4_000;
+        var runs = new int[threadCount * callCount];
+        var gate = new Lock();
+        var random = new Random(4711);
+        Pair? current = null;
+        var connectionCount = 0;
+        var callsUntilFailure = 0;
+        FailingTransport transport = null!;
+        var service = new HandWrittenService
+        {
+            SetTime = async (time, _) =>
+            {
+                Interlocked.Increment(ref runs[(int)time.Ticks]);
+                if (time.Ticks % 5 == 0) await Task.Yield();
+            },
+        };
+        var client = JsonRpcContract<IHandWritten>.Info.CreateClient(new Provider(GetConnection));
+
+        var succeeded = 0;
+        await Task.WhenAll(Enumerable.Range(0, threadCount).Select(thread => Task.Run(async () =>
+        {
+            for (var i = 0; i < callCount; i++)
+            {
+                var number = (thread * callCount) + i;
+                try
+                {
+                    await client.SetTimeAsync(new DateTimeOffset(number, TimeSpan.Zero), default).WaitAsync(Expect.Limit);
+                    Assert.AreEqual(1, Volatile.Read(ref runs[number]));
+                    Interlocked.Increment(ref succeeded);
+                }
+                catch (JsonRpcException exception)
+                {
+                    Assert.AreEqual(JsonRpcErrorCodes.Unavailable, exception.Code, exception.ToString());
+                    Assert.IsLessThanOrEqualTo(exception.MayHaveRun ? 1 : 0, Volatile.Read(ref runs[number]), exception.ToString());
+                }
+            }
+        }))).WaitAsync(TimeSpan.FromSeconds(100));
+        Assert.IsTrue(runs.All(count => count <= 1));
+        Assert.IsGreaterThan(10, connectionCount);
+        Assert.IsGreaterThan(threadCount * callCount / 2, succeeded);
+
+        JsonRpcConnection GetConnection()
+        {
+            lock (gate)
+            {
+                if (current is null || current.ClientConnection.Closed.IsCancellationRequested)
+                {
+                    connectionCount++;
+                    var pair = current = new Pair(service, wrapClient: inner => transport = new FailingTransport(inner));
+                    callsUntilFailure = random.Next(200);
+                    pair.ClientConnection.Closed.Register(() => _ = Task.Run(() => pair.ServiceConnection.CloseAsync().AsTask()));
+                }
+                if (callsUntilFailure-- == 0) transport.Fail(isRefusing: connectionCount % 2 == 0);
                 return current.ClientConnection;
             }
         }

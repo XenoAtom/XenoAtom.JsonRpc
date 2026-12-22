@@ -15,7 +15,7 @@ namespace XenoAtom.JsonRpc;
 /// </remarks>
 public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsyncDisposable
 {
-    /// <summary>How long the end of a connection waits for the other side to read what still has to be sent.</summary>
+    /// <summary>How long the end of a connection waits for the other side: until it has read what still has to be sent, or until it closes after a failed send.</summary>
     private static readonly TimeSpan s_closeTimeout = TimeSpan.FromSeconds(1);
 
     private static readonly AsyncLocal<JsonRpcConnection?> s_current = new();
@@ -40,6 +40,27 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     private JsonRpcException? _failure;
     private JsonRpcException? _endReason;
     private bool _isReasonOfOtherSide;
+
+    /// <summary>Whether the connection ends because sending has failed. Then the other side can still give the reason.</summary>
+    private bool _isFailureOfSend;
+
+    /// <summary>The last call of this side that the other side has started, or <see langword="null"/> when it did not tell.</summary>
+    private long? _last;
+
+    /// <summary>What happens with the transport when the connection ends.</summary>
+    private enum EndMode
+    {
+        /// <summary>The other side is told, then the transport is disposed.</summary>
+        Tell,
+
+        /// <summary>
+        /// Sending has failed, often because the other side has closed. What it sent before can still be read: answers, and <c>$/closed</c> with its reason. The open calls are decided after that.
+        /// </summary>
+        ReadRest,
+
+        /// <summary>The transport is disposed at once.</summary>
+        Dispose,
+    }
 
     /// <summary>
     /// Creates a connection. It reads nothing before <see cref="Start"/>.
@@ -131,6 +152,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             if (_isStarted) throw new InvalidOperationException("The connection has already started.");
             if (_isClosing) throw new InvalidOperationException("The connection has already ended.");
             _isStarted = true;
+            _isReading = true;
 
             // The calls that wait are sent before those that come now.
             isSender = _queue.Count > 0;
@@ -154,7 +176,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     /// </remarks>
     public ValueTask CloseAsync(JsonRpcException? reason = null)
     {
-        End(null, reason, isTransportUsable: true);
+        End(null, reason, EndMode.Tell);
         return new ValueTask(_transportClosed.Task);
     }
 
@@ -183,34 +205,35 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     }
 
     /// <summary>
-    /// Ends the connection. Only the first call decides why.
+    /// Ends the connection. The first call decides why, except that the other side can still give the reason after a failed send.
     /// </summary>
     /// <param name="failure">What <see cref="Completion"/> fails with, or <see langword="null"/>.</param>
     /// <param name="reason">The reason: of this side, which is sent, or of the other side.</param>
-    /// <param name="isTransportUsable">Whether the other side can still be told. Otherwise the transport is disposed at once.</param>
-    /// <param name="isReasonOfOtherSide">Whether the other side gave the reason.</param>
-    /// <param name="last">The last call of this side that the other side has started, or <see langword="null"/> when it did not tell.</param>
-    private void End(JsonRpcException? failure, JsonRpcException? reason, bool isTransportUsable, bool isReasonOfOtherSide = false, long? last = null)
+    /// <param name="mode">What happens with the transport.</param>
+    private void End(JsonRpcException? failure, JsonRpcException? reason, EndMode mode)
     {
-        bool isFirst;
+        bool isFirst, hasEnded;
         lock (_gate)
         {
             isFirst = !_isClosing;
+            hasEnded = _hasEnded;
             if (isFirst)
             {
                 _isClosing = true;
+                _isFailureOfSend = mode == EndMode.ReadRest;
                 _failure = failure;
 
                 // A service that waits for Completion must not pass it on as an error of its own.
                 failure?.IsFromClient = true;
                 _endReason = reason ?? failure;
-                _isReasonOfOtherSide = isReasonOfOtherSide;
             }
         }
 
         if (!isFirst)
         {
-            if (!isTransportUsable) DisposeTransport();
+            // Before _hasEnded, the first thread goes on with this.
+            if (mode == EndMode.Dispose) DisposeTransport();
+            else if (mode == EndMode.ReadRest && hasEnded) ReadRest();
             return;
         }
 
@@ -233,10 +256,38 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         pause?.TrySetResult();
         _contextSwitch?.Resume();
 
-        EndCalls(areOneWayKept: isTransportUsable, last);
-        if (isTransportUsable) SendClosed(reason);
-        else DisposeTransport();
+        switch (mode)
+        {
+            case EndMode.Tell:
+                EndCalls(areOneWayKept: true);
+                SendClosed(reason);
+                break;
+            case EndMode.ReadRest:
+                ReadRest();
+                break;
+            case EndMode.Dispose:
+                DisposeTransport();
+                EndCalls(areOneWayKept: false);
+                break;
+        }
         CancelServiceCalls();
+    }
+
+    /// <summary>Ends the connection because the other side sent <c>$/closed</c>.</summary>
+    private void EndByOtherSide(JsonRpcException? reason, long? last)
+    {
+        lock (_gate)
+        {
+            // For the calls that are still open. When this side has closed first, these are only one-way calls.
+            _last = last;
+            if (reason is not null)
+            {
+                _endReason = reason;
+                _isReasonOfOtherSide = true;
+                if (_isFailureOfSend) _failure = reason;
+            }
+        }
+        End(reason, reason, EndMode.Dispose);
     }
 
     /// <summary>Sends <c>$/closed</c> after what still waits. The transport is disposed after it.</summary>
@@ -250,26 +301,25 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             closed = MessageWriter.WriteClosed(new JsonRpcException(reason!.Code, ""), _lastStarted);
         }
 
-        bool isDisposed, isSender = false, isTimerNeeded = false;
+        bool isPossible, isSender = false, isTimerNeeded = false;
         lock (_gate)
         {
-            isDisposed = _isTransportDisposed;
-            if (!isDisposed)
+            // Another thread can have found meanwhile that sending fails or that the transport has ended.
+            isPossible = !_isTransportDisposed && !_hasSendFailed;
+            if (isPossible)
             {
                 _isSendingClosed = true;
                 Enqueue(new OutgoingMessage(closed));
-                _closeDue = GetDue(s_closeTimeout);
-                isTimerNeeded = RequestTimer(_closeDue);
+                isTimerNeeded = RequestCloseTimer();
                 isSender = !_isSending;
                 _isSending = true;
             }
         }
 
-        if (isDisposed)
+        if (!isPossible)
         {
-            // Another thread found meanwhile that the transport has ended.
             closed.Release();
-            EndCalls(areOneWayKept: false, null);
+            ReadRest();
             return;
         }
 
@@ -277,6 +327,33 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         if (isSender) SendQueue();
     }
 
+    /// <summary>
+    /// Waits after a failed send until the other side ends the transport or sends <c>$/closed</c>, but not longer than the limit. All of these dispose the transport, which decides the open calls.
+    /// </summary>
+    private void ReadRest()
+    {
+        bool isUseful, isTimerNeeded = false;
+        lock (_gate)
+        {
+            // When this side has closed before, nobody asks for the reason anymore, except the one-way calls that could not be sent.
+            isUseful = _isReading && !_isTransportDisposed && (_isFailureOfSend || _pending.Count > 0);
+            if (isUseful) isTimerNeeded = RequestCloseTimer();
+        }
+
+        if (isTimerNeeded) SetTimer();
+        if (isUseful) return;
+        DisposeTransport();
+        EndCalls(areOneWayKept: false);
+    }
+
+    /// <summary>Limits how long the end waits for the other side. Under the lock.</summary>
+    private bool RequestCloseTimer()
+    {
+        if (_closeDue == long.MaxValue) _closeDue = GetDue(s_closeTimeout);
+        return RequestTimer(_closeDue);
+    }
+
+    /// <summary>Disposes the transport, and ends the calls that are still open.</summary>
     private void DisposeTransport()
     {
         bool hasEnded;
@@ -287,8 +364,8 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             hasEnded = _hasEnded;
         }
 
-        // One-way calls that could not be sent. Before _hasEnded, the thread that ends the connection does this.
-        if (hasEnded) EndCalls(areOneWayKept: false, null);
+        // Before _hasEnded, the thread that ends the connection does this after it.
+        if (hasEnded) EndCalls(areOneWayKept: false);
         _ = DisposeTransportAsync();
     }
 

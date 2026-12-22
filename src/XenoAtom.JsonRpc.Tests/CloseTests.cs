@@ -203,22 +203,32 @@ public sealed class CloseTests
             var next = new Pair();
             var transport = new TestTransport(async _ => { if (isAsync) await Task.Yield(); throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "EPIPE"); });
             var connection = new JsonRpcConnection(transport);
-            connection.Start();
+            Start();
             var client = s_contract.CreateClient(new Provider(() => connection.Closed.IsCancellationRequested ? next.ClientConnection : connection));
             Assert.AreEqual(HandWrittenService.DefaultState, await client.GetStateAsync(default).WaitAsync(Expect.Limit));
             await client.LogAsync("a", null, default).AsTask().WaitAsync(Expect.Limit);
             await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, connection.Completion);
             Assert.IsTrue(transport.IsDisposed);
 
-            connection = new JsonRpcConnection(new TestTransport(async _ => { if (isAsync) await Task.Yield(); throw new IOException("broken"); }));
-            connection.Start();
+            transport = new TestTransport(async _ => { if (isAsync) await Task.Yield(); throw new IOException("broken"); });
+            connection = new JsonRpcConnection(transport);
+            Start();
             var exception = await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, client.GetStateAsync(default));
             Assert.IsTrue(exception.MayHaveRun);
             Assert.IsInstanceOfType<IOException>((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, connection.Completion)).InnerException);
 
-            connection = new JsonRpcConnection(new TestTransport(async _ => { if (isAsync) await Task.Yield(); throw new JsonRpcException(1, "x") { MayHaveRun = true }; }));
-            connection.Start();
+            transport = new TestTransport(async _ => { if (isAsync) await Task.Yield(); throw new JsonRpcException(1, "x") { MayHaveRun = true }; });
+            connection = new JsonRpcConnection(transport);
+            Start();
             Assert.IsTrue((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, client.LogAsync("a", null, default).AsTask())).MayHaveRun);
+
+            void Start()
+            {
+                // The other side has closed, and there is nothing left to read.
+                var ended = transport;
+                connection.Closed.Register(() => ended.End());
+                connection.Start();
+            }
         }
     }
 
@@ -322,7 +332,9 @@ public sealed class CloseTests
     [TestMethod]
     public async Task FailureOfAConnectionDoesNotPassThroughAService()
     {
-        var broken = new JsonRpcConnection(new TestTransport(_ => throw new JsonRpcException(9, "of the transport")));
+        var transport = new TestTransport(_ => throw new JsonRpcException(9, "of the transport"));
+        var broken = new JsonRpcConnection(transport);
+        broken.Closed.Register(() => transport.End());
         broken.Start();
         await broken.GetClient<IHandWritten>().LogAsync("a", null, default).AsTask().ContinueWith(_ => { }, TaskScheduler.Default);
         var pair = new Pair(new HandWrittenService { SetTime = (_, _) => broken.Completion });
