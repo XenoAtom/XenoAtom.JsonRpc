@@ -1,0 +1,199 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+namespace XenoAtom.JsonRpc.Generators.Tests;
+
+/// <summary>
+/// The checks of types. They come from <c>RpcGeneratorTests</c> of NeoAstra, except that here each type is written and read in C#.
+/// </summary>
+[TestClass]
+public sealed class TypeTests
+{
+    /// <summary>A contract with <c>Request</c> as parameter, and <c>Answer</c> as result.</summary>
+    private static string Contract(string types) => $$"""
+        [JsonRpcContract("documents", 1, Json = typeof(Json))]
+        public interface IDocuments
+        {
+            Task<Answer> OpenAsync(Request request, CancellationToken cancellationToken);
+        }
+        {{types}}
+        {{(types.Contains("class Answer") ? "" : "public sealed class Answer { public string Title { get; set; } = \"\"; }")}}
+        {{(types.Contains("Request") ? "" : "public sealed class Request { public string Id { get; set; } = \"\"; }")}}
+        {{GeneratorHost.ContextOptions}}
+        [JsonSerializable(typeof(Request))]
+        [JsonSerializable(typeof(Answer))]
+        public sealed partial class Json : JsonSerializerContext;
+        """;
+
+    private static void ExpectValid(string types) => GeneratorHost.GenerateValid(GeneratorHost.Compile(Contract(types)));
+
+    private static string ExpectError(string types) => GeneratorHost.ExpectErrors(Contract(types)).Single();
+
+    [TestMethod]
+    [DataRow("object")]
+    [DataRow("dynamic")]
+    [DataRow("nint")]
+    [DataRow("UIntPtr")]
+    [DataRow("char")]
+    [DataRow("DateOnly")]
+    [DataRow("Uri")]
+    [DataRow("Int128")]
+    [DataRow("Exception")]
+    [DataRow("JsonElement")]
+    [DataRow("System.Numerics.Vector3")]
+    [DataRow("Action")]
+    [DataRow("IDisposable")]
+    [DataRow("CancellationToken")]
+    [DataRow("Task")]
+    [DataRow("(int A, int B)")]
+    [DataRow("int[,]")]
+    [DataRow("object[]")]
+    [DataRow("List<object>")]
+    [DataRow("HashSet<int>")]
+    [DataRow("IList<int>")]
+    [DataRow("KeyValuePair<string, int>")]
+    [DataRow("Dictionary<int, string>")]
+    [DataRow("IAsyncEnumerable<int>")]
+    [DataRow("Page<int>")]
+    [DataRow("Names")]
+    [DataRow("INamed")]
+    [DataRow("DoesNotExist")]
+    public void TypesThatAreNotAllowed(string type)
+    {
+        const string types = "public sealed record Page<T>(T Value); public sealed class Names : List<string>; public interface INamed { string Name { get; } }";
+        ExpectError($$"""public sealed class Request { public {{type}} {|JRPC005:Value|} { get; set; } = default!; } {{types}}""");
+    }
+
+    [TestMethod]
+    public void TypeIsReportedAtTheParameterAndAtTheMethod()
+    {
+        GeneratorHost.ExpectErrors("""
+            [JsonRpcContract("documents", 1)]
+            public interface IDocuments
+            {
+                Task<object> {|JRPC005:GetAsync|}(object {|JRPC005:value|}, CancellationToken cancellationToken);
+                Task<List<object>> {|JRPC005:ListAsync|}(object[] {|JRPC005:values|}, CancellationToken cancellationToken);
+            }
+            """);
+    }
+
+    [TestMethod]
+    public void TypeOfAnotherAssemblyIsReportedAtTheMethod()
+    {
+        var library = GeneratorHost.CompileLibrary("public sealed class Request { public object Value { get; set; } = new(); }");
+        GeneratorHost.ExpectErrors([library], $$"""
+            [JsonRpcContract("documents", 1, Json = typeof(Json))]
+            public interface IDocuments
+            {
+                Task CloseAsync(CancellationToken cancellationToken);
+                Task {|JRPC005:OpenAsync|}(Request request, CancellationToken cancellationToken);
+            }
+            {{GeneratorHost.ContextOptions}}
+            [JsonSerializable(typeof(Request))]
+            public sealed partial class Json : JsonSerializerContext;
+            """);
+    }
+
+    [TestMethod]
+    public void AllowedMembers()
+    {
+        ExpectValid("""
+            public class RequestBase { public string BaseName { get; set; } = ""; public virtual int Size { get; set; } }
+            public sealed class Request : RequestBase
+            {
+                public bool Flag { get; set; } public byte Byte { get; set; } public sbyte SByte { get; set; } public short Short { get; set; } public ushort UShort { get; set; }
+                public int Int { get; set; } public uint UInt { get; set; } public long Large { get; set; } public ulong ULarge { get; set; } public long? OptionalLarge { get; set; }
+                public float Float { get; set; } public double Double { get; set; } public decimal Decimal { get; set; } public string Text { get; set; } = "";
+                public Guid Id { get; set; } public DateTime Time { get; set; } public DateTimeOffset Offset { get; set; } public TimeSpan Duration { get; set; }
+                public int? Optional { get; set; } public byte[] Bytes { get; set; } = []; public DayOfWeek Day { get; set; }
+                public List<string> Items { get; set; } = []; public Dictionary<string, int> Values { get; set; } = []; public Kind Kind { get; set; } public Nested? Nested { get; init; }
+                [JsonIgnore] public object? Ignored { get; set; }
+                [JsonIgnore(Condition = JsonIgnoreCondition.Always)] public int Computed => 5;
+                [JsonIgnore(Condition = JsonIgnoreCondition.Never)] public int Never { get; set; }
+                [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Omitted { get; set; }
+                [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? OmittedNumber { get; set; }
+                [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int OmittedDefault { get; set; }
+                [JsonConverter(typeof(JsonStringEnumConverter<Kind>))] public Kind Converted { get; set; }
+                [JsonConverter(typeof(JsonStringEnumConverter<Kind>))] public Kind? ConvertedOptional { get; set; }
+                public override int Size { get; set; }
+                public static object Static { get; } = "";
+                internal object? Internal { get; set; }
+                public int Field;
+            }
+            public enum Kind { First, [JsonStringEnumMemberName("2nd")] Second }
+            public sealed record Nested(int X, int Y = 5) { public string? Text { get; set; } }
+            """);
+    }
+
+    [TestMethod]
+    [DataRow("public sealed class {|JRPC005:Request|} { public string Id { get; } private Request(string id) { Id = id; } }", "public constructor")]
+    [DataRow("public sealed class {|JRPC005:Request|} { public string Id { get; } public Request(string id) { Id = id; } public Request(string id, int other) { Id = id; } }", "public constructor")]
+    [DataRow("public sealed class {|JRPC005:Request|} { public string Id { get; } [JsonConstructor] internal Request(string id) { Id = id; } }", "[JsonConstructor]")]
+    [DataRow("public sealed class Request { public Request() { } public required string {|JRPC005:Id|} { get; private set; } }", "no public setter")]
+    [DataRow("public sealed class Request { public string {|JRPC005:Id|} { get; private set; } = \"\"; }", "no public setter")]
+    [DataRow("public sealed class Request { public string {|JRPC005:Id|} { get; } = \"\"; }", "no public setter")]
+    [DataRow("public sealed class Request { public int Id { get; set; } public int {|JRPC005:Next|} => Id + 1; }", "no public setter")]
+    [DataRow("public sealed class Request { private string _id = \"\"; public string {|JRPC005:Id|} { set => _id = value; } }", "public getter")]
+    [DataRow("public sealed class Request { public Request(string {|JRPC005:other|}) { } }", "same name and type")]
+    [DataRow("public sealed class Request { public string Id { get; } public Request(int {|JRPC005:id|}) { Id = id.ToString(); } }", "same name and type")]
+    [DataRow("public sealed class Request { public string Id { get; set; } = \"\"; public string {|JRPC005:this|}[int index] => Id; }", "indexer")]
+    [DataRow("public sealed class Request { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int {|JRPC005:Id|} { get; set; } }", "WhenWritingNull")]
+    [DataRow("public sealed class Request { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public required string? {|JRPC005:Id|} { get; set; } }", "required")]
+    [DataRow("public sealed class Request { [JsonRequired, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int {|JRPC005:Id|} { get; set; } }", "required")]
+    [DataRow("public sealed record Request([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? {|JRPC005:Id|});", "required")]
+    [DataRow("public sealed class Request { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWriting)] public int {|JRPC005:Id|} { get; set; } }", "gets lost")]
+    [DataRow("public sealed class Request { [JsonIgnore(Condition = JsonIgnoreCondition.WhenReading)] public int {|JRPC005:Id|} { get; set; } }", "gets lost")]
+    [DataRow("public class RequestBase { public string Id { get; set; } = \"\"; } public sealed class Request : RequestBase { public new string {|JRPC005:Id|} { get; set; } = \"\"; }", "hides")]
+    [DataRow("public sealed class Request { [JsonInclude] public int {|JRPC005:Id|}; }", "field")]
+    [DataRow("public class RequestBase { [JsonInclude] public int {|JRPC005:Id|}; } public sealed class Request : RequestBase;", "field")]
+    [DataRow("public sealed class Request { [JsonInclude] internal int {|JRPC005:Id|} { get; set; } }", "[JsonInclude]")]
+    [DataRow("public sealed class Request { [JsonExtensionData] public Dictionary<string, int> {|JRPC005:Other|} { get; set; } = []; }", "[JsonExtensionData]")]
+    [DataRow("public sealed class Request { [JsonConverter(typeof(JsonNumberEnumConverter<Kind>))] public Kind {|JRPC005:Id|} { get; set; } } public enum Kind { One }", "[JsonConverter]")]
+    [DataRow("public sealed class Request { public Kind Id { get; set; } } [JsonConverter(typeof(JsonNumberEnumConverter<Kind>))] public enum {|JRPC005:Kind|} { One }", "[JsonConverter]")]
+    [DataRow("public sealed class Request { [JsonNumberHandling(JsonNumberHandling.WriteAsString)] public int {|JRPC005:Id|} { get; set; } }", "[JsonNumberHandling]")]
+    [DataRow("public sealed class Request { public Request? {|JRPC005:Next|} { get; set; } }", "contains itself")]
+    [DataRow("public sealed class Request { public List<Node> Nodes { get; set; } = []; } public sealed class Node { public List<Request> {|JRPC005:Requests|} { get; set; } = []; }", "contains itself")]
+    [DataRow("public class RequestBase { public Nested Nested { get; set; } = new(); } public sealed class Request : RequestBase; public sealed class Nested { public string {|JRPC005:Value|} { get; } = \"\"; }", "'Value' has no public setter")]
+    [DataRow("public sealed class Request { public string Name { get; set; } = \"\"; [JsonPropertyName(\"name\")] public string {|JRPC006:Other|} { get; set; } = \"\"; }", "'name'")]
+    [DataRow("public sealed class Request { public string URL { get; set; } = \"\"; public string {|JRPC006:Url|} { get; set; } = \"\"; }", "'url'")]
+    [DataRow("public sealed class Request { public Kind Id { get; set; } } public enum Kind { One, [JsonStringEnumMemberName(\"One\")] {|JRPC006:Two|} }", "'One'")]
+    public void MembersThatAreNotAllowed(string types, string expected)
+    {
+        Assert.Contains(expected, ExpectError(types));
+    }
+
+    [TestMethod]
+    public void AnswerIsReadInCSharpToo()
+    {
+        // In NeoAstra a result needs only getters, because its client is TypeScript
+        Assert.Contains("no public setter", ExpectError("public sealed class Answer { public string {|JRPC005:Title|} { get; } = \"read-only\"; }"));
+    }
+
+    [TestMethod]
+    public void ConstructorThatSetsRequiredMembers()
+    {
+        ExpectValid("""
+            public sealed class Request
+            {
+                [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Request() { }
+                [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public required string? Id { get; set; }
+            }
+            """);
+    }
+
+    [TestMethod]
+    [DataRow("[JsonDerivedType(typeof(Text), \"text\")] public class {|JRPC005:Part|}; public sealed class Text : Part;", "must be abstract")]
+    [DataRow("[JsonDerivedType(typeof(Text))] public abstract class {|JRPC005:Part|}; public sealed class Text : Part;", "text or the number")]
+    [DataRow("[JsonDerivedType(typeof(Text), \"a\"), JsonDerivedType(typeof(Image), \"a\")] public abstract class {|JRPC005:Part|}; public sealed class Text : Part; public sealed class Image : Part;", "also has the value \"a\"")]
+    [DataRow("[JsonDerivedType(typeof(Text), \"text\")] public abstract class {|JRPC005:Part|}; public sealed class Text;", "does not derive")]
+    [DataRow("[JsonPolymorphic] public abstract class {|JRPC005:Part|};", "[JsonDerivedType]")]
+    [DataRow("public abstract class {|JRPC005:Part|};", "[JsonDerivedType]")]
+    [DataRow("[JsonPolymorphic(TypeDiscriminatorPropertyName = \"kind\"), JsonDerivedType(typeof(Text), 1)] public interface Part; public sealed class Text : Part { public int {|JRPC006:Kind|} { get; set; } }", "'kind'")]
+    [DataRow("[JsonDerivedType(typeof(Text), 1)] public interface Part; public sealed class Text : Part { public object {|JRPC005:Value|} { get; set; } = 1; }", "object")]
+    [DataRow("[JsonDerivedType(typeof(Text), 1)] public interface Part; public sealed class Text : Part { public Part? {|JRPC005:Value|} { get; set; } }", "contains itself")]
+    public void DerivedTypes(string types, string expected)
+    {
+        Assert.Contains(expected, ExpectError("public sealed class Request { public Part? Part { get; set; } } " + types));
+    }
+}
