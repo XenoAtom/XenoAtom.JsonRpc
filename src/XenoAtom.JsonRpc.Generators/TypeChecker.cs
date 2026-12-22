@@ -1,0 +1,412 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using Microsoft.CodeAnalysis;
+
+namespace XenoAtom.JsonRpc.Generators;
+
+/// <summary>
+/// Checks the types of a contract, and describes them. All of them are written by one side and read by the other one, in C# or in another language,
+/// so everything that would get lost on the way is an error.
+/// </summary>
+internal sealed class TypeChecker(Compilation compilation, string contract, int maxAttachments, DiagnosticBag diagnostics, CancellationToken cancellationToken)
+{
+    private const string JsonSerialization = "System.Text.Json.Serialization";
+
+    // The values of JsonIgnoreCondition
+    private const int IgnoreAlways = 1;
+    private const int IgnoreWhenWritingDefault = 2;
+    private const int IgnoreWhenWritingNull = 3;
+    private const int IgnoreWhenWriting = 4;
+    private const int IgnoreWhenReading = 5;
+
+    private static readonly SymbolDisplayFormat s_code = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    private readonly AttachmentTable _attachments = AttachmentTable.Get(compilation);
+    private readonly Dictionary<string, TypeDefinition> _definitions = new(StringComparer.Ordinal);
+    private readonly HashSet<ITypeSymbol> _known = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> _open = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Gets whether an enum needs a context that writes it as text.</summary>
+    public bool HasEnumWithoutConverter { get; private set; }
+
+    /// <summary>Gets a type in C#, with <c>global::</c>.</summary>
+    public static string GetCode(ITypeSymbol type) => type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(s_code);
+
+    /// <summary>
+    /// Gets the enums, objects and attachments that were found, sorted by name.
+    /// </summary>
+    /// <param name="requests">The types of all parameters.</param>
+    /// <param name="answers">The types of all results.</param>
+    public EquatableArray<TypeDefinition> GetDefinitions(IEnumerable<TypeReference> requests, IEnumerable<TypeReference> answers)
+    {
+        foreach (var type in requests) AddUsage(type, TypeUsage.Request);
+        foreach (var type in answers) AddUsage(type, TypeUsage.Answer);
+        return _definitions.Values.OrderBy(static definition => definition.Code, StringComparer.Ordinal).ToEquatableArray();
+    }
+
+    private void AddUsage(TypeReference type, TypeUsage usage)
+    {
+        while (type.Element is { } element) type = element;
+        AddUsage(type.Code, usage);
+    }
+
+    private void AddUsage(string code, TypeUsage usage)
+    {
+        if (!_definitions.TryGetValue(code, out var definition) || (definition.Usage & usage) != 0) return;
+        _definitions[code] = definition with { Usage = definition.Usage | usage };
+        foreach (var property in definition.Properties) AddUsage(property.Type, usage);
+        foreach (var derived in definition.DerivedTypes) AddUsage(derived.Code, usage);
+    }
+
+    /// <summary>
+    /// Checks a type and all types inside of it.
+    /// </summary>
+    /// <param name="type">The type.</param>
+    /// <param name="owner">What uses it: a method, a parameter or a property.</param>
+    /// <returns>The type, or null when it is not allowed itself. Errors inside of it are only reported.</returns>
+    public TypeReference? Check(ITypeSymbol type, ISymbol owner)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+            return Check(nullable.TypeArguments[0], owner) is { } value ? value with { CanBeNull = true } : null;
+
+        // Without nullable annotations, System.Text.Json accepts null too.
+        var canBeNull = type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.NotAnnotated;
+        if (_attachments.TryGet(type, out var attachment)) return CheckAttachment(type, attachment, owner) ? Create(TypeShape.Attachment) : null;
+        if (GetSimpleShape(type) is { } simple) return Create(simple);
+        if (type is IArrayTypeSymbol array)
+        {
+            if (array.Rank != 1) return Fail("an array can only have one dimension");
+            return Check(array.ElementType, owner) is { } element ? Create(TypeShape.List, element) : null;
+        }
+
+        if (type.TypeKind == TypeKind.Error) return Fail("it does not exist, or another source generator writes it, and a generator cannot see the types of another one");
+        if (type.SpecialType is SpecialType.System_Object or SpecialType.System_IntPtr or SpecialType.System_UIntPtr || type.IsRefLikeType || type is not INamedTypeSymbol named)
+            return Fail("object, dynamic, pointers, native integers, ref structs and type parameters have no fixed JSON");
+        if (named.TypeKind == TypeKind.Enum)
+        {
+            if (_known.Add(named)) AddEnum(named);
+            return Create(TypeShape.Enum);
+        }
+
+        if (named.IsGenericType) return CheckCollection(named);
+        if (IsFromSystem(named)) return Fail("of the types of .NET, only bool, numbers, string, Guid, DateTime, DateTimeOffset, TimeSpan, enums, arrays, List, IReadOnlyList, IEnumerable, Dictionary and IReadOnlyDictionary are possible");
+        var hasDerivedTypes = Attributes.HasJson(named, "JsonDerivedTypeAttribute") || Attributes.HasJson(named, "JsonPolymorphicAttribute");
+        if (named.TypeKind is not (TypeKind.Class or TypeKind.Struct) && !(named.TypeKind == TypeKind.Interface && hasDerivedTypes))
+            return Fail("only classes, records, structs, and interfaces with [JsonDerivedType] are possible");
+        if (named.AllInterfaces.Any(static item => item.SpecialType == SpecialType.System_Collections_IEnumerable)) return Fail("a class that is a collection is not possible, use an array, List or Dictionary");
+        if (_open.Contains(named)) return Fail("it contains itself");
+        if (_known.Add(named))
+        {
+            _open.Add(named);
+            AddObject(named, hasDerivedTypes);
+            _open.Remove(named);
+        }
+
+        return Create(TypeShape.Object);
+
+        TypeReference Create(TypeShape shape, TypeReference? element = null) => new(shape, GetCode(type), type.IsValueType, canBeNull, element);
+
+        TypeReference? Fail(string reason)
+        {
+            Report(owner, type, reason);
+            return null;
+        }
+
+        TypeReference? CheckCollection(INamedTypeSymbol collection)
+        {
+            switch (collection.OriginalDefinition.MetadataName)
+            {
+                case "List`1" or "IReadOnlyList`1" or "IEnumerable`1" when IsGenericCollection(collection):
+                    return Check(collection.TypeArguments[0], owner) is { } element ? Create(TypeShape.List, element) : null;
+                case "Dictionary`2" or "IReadOnlyDictionary`2" when IsGenericCollection(collection):
+                    if (collection.TypeArguments[0].SpecialType != SpecialType.System_String) return Fail("the keys of a dictionary must be string");
+                    return Check(collection.TypeArguments[1], owner) is { } value ? Create(TypeShape.Dictionary, value) : null;
+                default:
+                    return Fail("of the generic types, only List, IReadOnlyList, IEnumerable, Dictionary, IReadOnlyDictionary and Nullable are possible");
+            }
+        }
+    }
+
+    private void Report(ISymbol owner, ITypeSymbol type, string reason) => diagnostics.Report(Diagnostics.UnsupportedType, owner, type.ToDisplayString(), reason);
+
+    private static bool IsGenericCollection(INamedTypeSymbol type) => type.ContainingType is null && type.ContainingNamespace.ToDisplayString() == "System.Collections.Generic";
+
+    private static bool IsFromSystem(INamedTypeSymbol type)
+    {
+        var current = type.ContainingNamespace;
+        while (current is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: false }) current = current.ContainingNamespace;
+        return current is { IsGlobalNamespace: false, Name: "System" };
+    }
+
+    private static TypeShape? GetSimpleShape(ITypeSymbol type) => type.SpecialType switch
+    {
+        SpecialType.System_Boolean => TypeShape.Boolean,
+        SpecialType.System_Byte => TypeShape.Byte,
+        SpecialType.System_SByte => TypeShape.SByte,
+        SpecialType.System_Int16 => TypeShape.Int16,
+        SpecialType.System_UInt16 => TypeShape.UInt16,
+        SpecialType.System_Int32 => TypeShape.Int32,
+        SpecialType.System_UInt32 => TypeShape.UInt32,
+        SpecialType.System_Int64 => TypeShape.Int64,
+        SpecialType.System_UInt64 => TypeShape.UInt64,
+        SpecialType.System_Single => TypeShape.Single,
+        SpecialType.System_Double => TypeShape.Double,
+        SpecialType.System_Decimal => TypeShape.Decimal,
+        SpecialType.System_String => TypeShape.String,
+        SpecialType.System_DateTime => TypeShape.DateTime,
+        _ when type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte } => TypeShape.Bytes,
+        _ when Attributes.Is(type, "System", "Guid") => TypeShape.Guid,
+        _ when Attributes.Is(type, "System", "DateTimeOffset") => TypeShape.DateTimeOffset,
+        _ when Attributes.Is(type, "System", "TimeSpan") => TypeShape.TimeSpan,
+        _ => null,
+    };
+
+    private bool CheckAttachment(ITypeSymbol type, AttributeData attribute, ISymbol owner)
+    {
+        if (maxAttachments <= 0)
+        {
+            diagnostics.Report(Diagnostics.AttachmentNotAllowed, owner, type.ToDisplayString(), contract);
+            return false;
+        }
+
+        if (!_known.Add(type)) return true;
+        var converter = Attributes.GetArgument(attribute, 1) as INamedTypeSymbol;
+        var converts = false;
+        for (var current = converter; current is not null; current = current.BaseType)
+        {
+            converts |= Attributes.Is(current.OriginalDefinition, JsonSerialization, "JsonConverter`1") && SymbolEqualityComparer.Default.Equals(current.TypeArguments[0], type);
+        }
+
+        if (converter is null || !converts || converter.IsAbstract || converter.IsUnboundGenericType || !compilation.IsSymbolAccessibleWithin(converter, compilation.Assembly) ||
+            !converter.InstanceConstructors.Any(static constructor => constructor.Parameters.IsEmpty && constructor.DeclaredAccessibility == Accessibility.Public))
+        {
+            diagnostics.Report(Diagnostics.InvalidConverter, Attributes.GetLocation(attribute) ?? owner.Locations.FirstOrDefault(static location => location.IsInSource), converter?.ToDisplayString() ?? "null", type.ToDisplayString());
+            return true;
+        }
+
+        var code = GetCode(type);
+        _definitions[code] = new TypeDefinition { Code = code, Name = type.Name, Shape = TypeShape.Attachment, Documentation = GetSummary(type), Converter = GetCode(converter) };
+        return true;
+    }
+
+    private void AddEnum(INamedTypeSymbol type)
+    {
+        CheckJsonAttributes(type, type, type);
+        if (!Attributes.HasJson(type, "JsonConverterAttribute")) HasEnumWithoutConverter = true;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var values = new List<EnumValueModel>();
+        foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(static field => field.HasConstantValue))
+        {
+            var name = Attributes.GetEnumJsonName(field);
+            if (!names.Add(name)) diagnostics.Report(Diagnostics.DuplicateJsonName, field, type.ToDisplayString(), name);
+            values.Add(new EnumValueModel(field.Name, name, GetSummary(field)));
+        }
+
+        var code = GetCode(type);
+        _definitions[code] = new TypeDefinition
+        {
+            Code = code,
+            Name = type.Name,
+            Shape = TypeShape.Enum,
+            Documentation = GetSummary(type),
+            Values = values.ToEquatableArray(),
+            IsFlags = type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System", "FlagsAttribute")),
+        };
+    }
+
+    private void AddObject(INamedTypeSymbol type, bool hasDerivedTypes)
+    {
+        CheckJsonAttributes(type, type, type);
+        var documentation = Documentation.Of(type, cancellationToken);
+        var isAbstract = type.IsAbstract || type.TypeKind == TypeKind.Interface;
+        string? discriminator = null;
+        var derivedTypes = new List<DerivedTypeModel>();
+        if (hasDerivedTypes)
+        {
+            discriminator = Attributes.GetProperty(Attributes.FindJson(type, "JsonPolymorphicAttribute"), "TypeDiscriminatorPropertyName") as string ?? "$type";
+            AddDerivedTypes(type, isAbstract, discriminator, derivedTypes);
+        }
+        else if (isAbstract)
+        {
+            Report(type, type, "an abstract type needs a [JsonDerivedType] for each type that it can be");
+        }
+
+        var allProperties = GetAllProperties(type);
+        CheckHiddenMembers(type, allProperties);
+        var properties = GetProperties(allProperties);
+        var constructor = isAbstract ? null : GetConstructor(type, properties);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var models = new List<PropertyModel>();
+        foreach (var property in properties)
+        {
+            var parameter = constructor?.Parameters.FirstOrDefault(parameter => string.Equals(parameter.Name, property.Name, StringComparison.OrdinalIgnoreCase));
+            var name = Attributes.GetJsonName(property);
+            if (!names.Add(name)) diagnostics.Report(Diagnostics.DuplicateJsonName, property, type.ToDisplayString(), name);
+            if (CheckProperty(property, parameter, constructor) is not { } model) continue;
+            var summary = GetSummary(property);
+            if (summary.Length == 0) summary = documentation.GetParameter(property.Name); // Of a record
+            models.Add(model with { Name = property.Name, JsonName = name, Documentation = summary });
+        }
+
+        var code = GetCode(type);
+        _definitions[code] = new TypeDefinition
+        {
+            Code = code,
+            Name = type.Name,
+            Shape = TypeShape.Object,
+            Documentation = documentation.Summary,
+            Properties = models.ToEquatableArray(),
+            Discriminator = discriminator,
+            DerivedTypes = derivedTypes.ToEquatableArray(),
+        };
+    }
+
+    private void AddDerivedTypes(INamedTypeSymbol type, bool isAbstract, string discriminator, List<DerivedTypeModel> result)
+    {
+        if (!isAbstract) Report(type, type, "a type with [JsonDerivedType] must be abstract or an interface");
+        var values = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var attribute in type.GetAttributes().Where(static attribute => Attributes.Is(attribute.AttributeClass, JsonSerialization, "JsonDerivedTypeAttribute")))
+        {
+            if (Attributes.GetArgument(attribute, 0) is not INamedTypeSymbol derived) continue;
+            var value = attribute.ConstructorArguments.Length > 1 ? Literals.ToJson(attribute.ConstructorArguments[1]) : "null";
+            if (value == "null") Report(type, derived, "its [JsonDerivedType] needs the text or the number that identifies it");
+            else if (!values.Add(value)) Report(type, derived, $"another [JsonDerivedType] also has the value {value}");
+            if (!compilation.HasImplicitConversion(derived, type)) Report(type, derived, $"it does not derive from '{type.ToDisplayString()}'");
+            if (Check(derived, type) is not { } reference) continue;
+            foreach (var property in GetProperties(GetAllProperties(derived)).Where(property => Attributes.GetJsonName(property) == discriminator))
+                diagnostics.Report(Diagnostics.DuplicateJsonName, property, derived.ToDisplayString(), discriminator);
+            result.Add(new DerivedTypeModel(reference.Code, value));
+        }
+
+        if (result.Count == 0) Report(type, type, "it needs a [JsonDerivedType] for each type that it can be");
+    }
+
+    private PropertyModel? CheckProperty(IPropertySymbol property, IParameterSymbol? parameter, IMethodSymbol? constructor)
+    {
+        if (property.IsIndexer)
+        {
+            Report(property, property.Type, "an indexer has no JSON");
+            return null;
+        }
+
+        CheckJsonAttributes(property, property.Type, property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : property.Type);
+        if (Attributes.HasJson(property, "JsonExtensionDataAttribute")) Report(property, property.Type, "[JsonExtensionData] accepts members that the contract does not know");
+        var hasRequired = property.IsRequired && !(constructor?.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System.Diagnostics.CodeAnalysis", "SetsRequiredMembersAttribute")) ?? false);
+        var isRequired = hasRequired || Attributes.HasJson(property, "JsonRequiredAttribute") || parameter is { HasExplicitDefaultValue: false };
+        var condition = GetIgnoreCondition(property);
+        if (condition is IgnoreWhenWriting or IgnoreWhenReading) Report(property, property.Type, "a member that is only read or only written gets lost");
+        if (condition == IgnoreWhenWritingNull && property.Type.IsValueType && property.Type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T) Report(property, property.Type, "WhenWritingNull is not possible for a type that cannot be null");
+        var canBeOmitted = condition is IgnoreWhenWritingDefault or IgnoreWhenWritingNull;
+        if (isRequired && canBeOmitted) Report(property, property.Type, "a required member cannot be left out with [JsonIgnore]");
+        if (property.GetMethod?.DeclaredAccessibility != Accessibility.Public) Report(property, property.Type, $"the property '{property.Name}' needs a public getter, or a [JsonIgnore]");
+        if (constructor is not null && parameter is null && property.SetMethod?.DeclaredAccessibility != Accessibility.Public)
+            Report(property, property.Type, $"the property '{property.Name}' has no public setter and is not a parameter of the constructor, so its value gets lost: add one of them, or a [JsonIgnore]");
+        if (Check(property.Type, property) is not { } type) return null;
+        return new PropertyModel
+        {
+            Type = type,
+            IsRequired = isRequired,
+            CanBeOmitted = canBeOmitted,
+            DefaultJson = parameter is { HasExplicitDefaultValue: true } ? Literals.GetDefault(parameter, type).Json : null,
+        };
+    }
+
+    /// <summary>Reports attributes that change the JSON of a value to something that the description of the contract does not say.</summary>
+    /// <param name="symbol">What has the attributes.</param>
+    /// <param name="type">The type for the message.</param>
+    /// <param name="valueType">The type of the value: an enum can have a converter that writes it as text.</param>
+    private void CheckJsonAttributes(ISymbol symbol, ITypeSymbol type, ITypeSymbol valueType)
+    {
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (Attributes.Is(attribute.AttributeClass, JsonSerialization, "JsonNumberHandlingAttribute"))
+            {
+                Report(symbol, type, "[JsonNumberHandling] is not possible, numbers are always numbers");
+            }
+            else if (Attributes.IsOrDerivesFrom(attribute.AttributeClass, JsonSerialization, "JsonConverterAttribute"))
+            {
+                var converter = (Attributes.GetArgument(attribute, 0) as INamedTypeSymbol)?.OriginalDefinition;
+                var isText = Attributes.Is(converter, JsonSerialization, "JsonStringEnumConverter") || Attributes.Is(converter, JsonSerialization, "JsonStringEnumConverter`1");
+                if (valueType.TypeKind != TypeKind.Enum || !isText) Report(symbol, type, "[JsonConverter] is only possible with a JsonStringEnumConverter for an enum, because the description of the contract cannot tell what another one writes");
+            }
+        }
+    }
+
+    /// <summary>Gets the constructor that <c>System.Text.Json</c> uses.</summary>
+    private IMethodSymbol? GetConstructor(INamedTypeSymbol type, List<IPropertySymbol> properties)
+    {
+        var attributed = type.InstanceConstructors.Where(static constructor => Attributes.HasJson(constructor, "JsonConstructorAttribute")).ToArray();
+        if (attributed.Length > 1 || attributed.Any(static constructor => constructor.DeclaredAccessibility != Accessibility.Public))
+        {
+            Report(type, type, "it can only have one [JsonConstructor], which must be public");
+            return null;
+        }
+
+        var constructors = type.InstanceConstructors.Where(static constructor => constructor.DeclaredAccessibility == Accessibility.Public).ToArray();
+        var result = attributed.FirstOrDefault() ?? constructors.FirstOrDefault(static constructor => constructor.Parameters.IsEmpty) ?? (constructors.Length == 1 ? constructors[0] : null);
+        if (result is null)
+        {
+            Report(type, type, "it needs a public constructor without parameters, only one public constructor, or a public [JsonConstructor]");
+            return null;
+        }
+
+        foreach (var parameter in result.Parameters)
+        {
+            var property = properties.FirstOrDefault(property => string.Equals(property.Name, parameter.Name, StringComparison.OrdinalIgnoreCase));
+            if (property is null || !SymbolEqualityComparer.Default.Equals(property.Type, parameter.Type)) Report(parameter, parameter.Type, $"the constructor parameter '{parameter.Name}' needs a property with the same name and type");
+        }
+
+        return result;
+    }
+
+    private void CheckHiddenMembers(INamedTypeSymbol type, List<IPropertySymbol> properties)
+    {
+        foreach (var group in properties.GroupBy(static property => property.Name, StringComparer.Ordinal))
+        {
+            if (group.Select(GetFirstDeclaration).Distinct(SymbolEqualityComparer.Default).Skip(1).Any()) Report(group.First(), type, $"the property '{group.Key}' hides one of a base class");
+        }
+
+        foreach (var property in properties)
+        {
+            if (Attributes.HasJson(property, "JsonIncludeAttribute") && (property.DeclaredAccessibility != Accessibility.Public || property.GetMethod?.DeclaredAccessibility != Accessibility.Public))
+                Report(property, property.Type, "[JsonInclude] is only possible for a public property");
+        }
+
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            foreach (var field in current.GetMembers().OfType<IFieldSymbol>().Where(static field => !field.IsStatic && Attributes.HasJson(field, "JsonIncludeAttribute")))
+                Report(field, field.Type, "[JsonInclude] is not possible for a field, use a public property");
+        }
+    }
+
+    private static IPropertySymbol GetFirstDeclaration(IPropertySymbol property)
+    {
+        while (property.OverriddenProperty is { } overridden) property = overridden;
+        return property;
+    }
+
+    /// <summary>Gets the public properties, without those that another one overrides or hides.</summary>
+    private static List<IPropertySymbol> GetProperties(List<IPropertySymbol> properties) =>
+        properties.Where(static property => property.DeclaredAccessibility == Accessibility.Public).GroupBy(static property => property.Name, StringComparer.Ordinal).Select(static group => group.First()).ToList();
+
+    /// <summary>Gets the properties that <c>System.Text.Json</c> sees, those of the type before those of its base classes.</summary>
+    private static List<IPropertySymbol> GetAllProperties(INamedTypeSymbol type)
+    {
+        var result = new List<IPropertySymbol>();
+        for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+        {
+            result.AddRange(current.GetMembers().OfType<IPropertySymbol>().Where(static property => !property.IsStatic && GetIgnoreCondition(property) != IgnoreAlways &&
+                (property.DeclaredAccessibility == Accessibility.Public || Attributes.HasJson(property, "JsonIncludeAttribute"))));
+        }
+
+        return result;
+    }
+
+    private static int? GetIgnoreCondition(IPropertySymbol property) =>
+        Attributes.FindJson(property, "JsonIgnoreAttribute") is { } attribute ? Attributes.GetProperty(attribute, "Condition") as int? ?? IgnoreAlways : null;
+
+    private string GetSummary(ISymbol symbol) => Documentation.Of(symbol, cancellationToken).Summary;
+}
