@@ -12,8 +12,16 @@ await using var client = new JsonRpcConnection(two);
 client.Start();
 var clock = client.GetClient<IClock>();
 
-await clock.SetTimeAsync(new DateTimeOffset(2026, 12, 22, 18, 0, 0, TimeSpan.Zero), default);
-Console.WriteLine($"State: {await clock.GetStateAsync(default)}");
+// Both calls leave in one message at the end of the block, and their answers come together.
+Task set;
+Task<ClockState> get;
+using (JsonRpcGroup.Begin())
+{
+    set = clock.SetTimeAsync(new DateTimeOffset(2026, 12, 22, 18, 0, 0, TimeSpan.Zero), default);
+    get = clock.GetStateAsync(default);
+}
+await set;
+Console.WriteLine($"State: {await get}");
 
 // A stream gives its values as the client asks for them.
 await foreach (var state in clock.WatchStateAsync(default)) Console.WriteLine($"Watched: {state}");
