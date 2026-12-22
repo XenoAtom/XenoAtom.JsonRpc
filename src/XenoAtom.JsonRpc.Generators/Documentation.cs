@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -84,6 +85,9 @@ internal sealed class Documentation
         var name = (string?)element.Attribute("langword") ?? (string?)element.Attribute("name") ?? (string?)element.Attribute("href");
         if (name is not null) return name;
         if ((string?)element.Attribute("cref") is not { } reference) return " ";
+
+        // The compiler writes the number of type parameters, List`1. A project without a documentation file has what is in the source, List{T}.
+        reference = Regex.Replace(reference, @"`+[0-9]+|\{[^{}]*\}", "");
         var end = reference.IndexOf('(');
         if (end >= 0) reference = reference.Substring(0, end);
         return reference.Substring(reference.LastIndexOfAny(['.', ':']) + 1);

@@ -78,6 +78,23 @@ public sealed class ModelTests
         Assert.AreEqual("The kind.", GetType(contract, "Kind").Documentation);
     }
 
+    /// <summary>The compiler resolves the names only when the project writes its documentation, and the text is the same.</summary>
+    [TestMethod]
+    [DataRow(DocumentationMode.None)]
+    [DataRow(DocumentationMode.Parse)]
+    [DataRow(DocumentationMode.Diagnose)]
+    public void DocumentationNamesGenericTypes(DocumentationMode documentation)
+    {
+        const string source = """
+            /// <summary><see cref="List{T}"/>, <see cref="Dictionary{TKey, TValue}.Add(TKey, TValue)"/>, <see cref="Dictionary{TKey, TValue}.Enumerator"/>, <see cref="Array.IndexOf{T}(T[], T)"/>, <see cref="System.Int32"/>.</summary>
+            [JsonRpcContract("test", 1)] public interface ITest { }
+            """;
+        var result = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.Compile([source], documentation)).GetRunResult().Results[0];
+        var contract = (ContractModel)result.TrackedSteps[JsonRpcGenerator.ContractStep].Single().Outputs.Single().Value;
+
+        Assert.AreEqual("List, Add, Enumerator, IndexOf, Int32.", contract.Documentation);
+    }
+
     [TestMethod]
     public void Methods()
     {
