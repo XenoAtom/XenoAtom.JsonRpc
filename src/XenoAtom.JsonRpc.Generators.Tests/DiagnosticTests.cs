@@ -17,6 +17,7 @@ public sealed class DiagnosticTests
     [DataRow(".clock")]
     [DataRow("-clock")]
     [DataRow(":clock")]
+    [DataRow("sample:clock")]
     [DataRow("sample clock")]
     [DataRow("sample/clock")]
     [DataRow("größe")]

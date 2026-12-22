@@ -12,7 +12,7 @@ namespace XenoAtom.JsonRpc.Generators;
 /// </summary>
 internal static class Diagnostics
 {
-    public static readonly DiagnosticDescriptor InvalidName = Error("JRPC001", "Invalid name", "'{0}' is not a valid name for a {1}: it has 1 to 128 of the characters a-z, A-Z, 0-9, '_', '-', '.' and ':', and does not start with '.', '-' or ':'");
+    public static readonly DiagnosticDescriptor InvalidName = Error("JRPC001", "Invalid name", "'{0}' is not a valid name for a {1}: it has 1 to 128 of the characters a-z, A-Z, 0-9, '_', '-' and '.', and does not start with '.' or '-'");
     public static readonly DiagnosticDescriptor InvalidVersion = Error("JRPC001", "Invalid version", "The version {0}.{1} of the contract '{2}' is not valid: the major version starts with 1, the minor version with 0");
     public static readonly DiagnosticDescriptor UnreadableAttribute = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' needs a parameter '{1}': the generator cannot find the value otherwise");
     public static readonly DiagnosticDescriptor DuplicateMethod = Error("JRPC002", "Two methods with the same name", "The contract has more than one method with the name '{0}'");
