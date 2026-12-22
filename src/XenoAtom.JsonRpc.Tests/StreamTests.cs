@@ -120,11 +120,13 @@ public sealed class StreamTests
     [DataRow("""{}""", "")]
     [DataRow("""{"values":null,"token":null}""", "")]
     [DataRow("""{"values":[1,2],"other":[{"token":1}]}""", "1 2")]
+    [DataRow("""{"token":1,"values":[1,2],"finished":true}""", "1 2")]
+    [DataRow("""{"finished":true,"token":1}""", "")]
     public async Task ClientReadsACompleteStream(string result, string expected)
     {
         var (connection, peer) = Peer.Connect();
         peer.OnMessage = message => _ = peer.SendAsync($$"""{"jsonrpc":"2.0","id":1,"result":{{result}}}""");
-        Assert.AreEqual(expected, await ReadAsync(connection.GetClient<IStreams>().CountAsync(1, default)));
+        Assert.AreEqual(expected, await ReadAsync(connection.GetClient<IStreams>().CountAsync(1, default)).WaitAsync(Expect.Limit));
         Assert.HasCount(1, peer.Received);
     }
 
@@ -600,6 +602,139 @@ public sealed class StreamTests
         await two.DisposeAsync();
         await using var four = pair.Client.WatchAsync(default).GetAsyncEnumerator();
         Assert.IsTrue(await four.MoveNextAsync());
+    }
+
+    [TestMethod]
+    public async Task StoppedStreamsLeaveTheirPlaceAtOnce()
+    {
+        // The service takes its time to end them, as many as can be open.
+        var streams = new List<TestStream<int>>();
+        var gate = new TaskCompletionSource();
+        var (_, peer) = Peer.Connect(new JsonRpcOptions { MaxStreams = 2 }, new StreamService { Watch = _ => { streams.Add(new TestStream<int> { IsCancellable = false, DisposeGate = gate.Task }); return streams[^1]; } });
+        await OpenAsync(1, "token");
+        await OpenAsync(2, "token");
+        await OpenAsync(3, "Too many streams");
+
+        // One is waiting for a value and is stopped by its token, the other one by the cancellation of the call that waits.
+        await peer.SendAsync("""{"jsonrpc":"2.0","method":"$/enumerator/abort","params":{"token":1}}""");
+        await OpenAsync(4, "token");
+        await OpenAsync(5, "Too many streams");
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":10,"method":"$/enumerator/next","params":{"token":2}}""");
+        await peer.SendAsync("""{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":10}}""");
+        StringAssert.Contains(peer.Take(), "-32800");
+        await OpenAsync(6, "token");
+
+        // Now four run and only two of them are open. A fifth one has to wait until one has really ended. Stopping one twice changes nothing.
+        foreach (var token in new[] { 3, 3, 1 }) await peer.SendAsync($$$"""{"jsonrpc":"2.0","method":"$/enumerator/abort","params":{"token":{{{token}}}}}""");
+        await OpenAsync(7, "Too many streams");
+        gate.SetResult();
+        Assert.AreEqual(0, streams.Sum(static stream => stream.DisposeCount));
+        streams[0].Send(1);
+        await OpenAsync(8, "token");
+        await OpenAsync(9, "Too many streams");
+        foreach (var stream in streams) stream.Send(1);
+        await OpenAsync(11, "Too many streams");
+        Assert.IsTrue(streams.Take(3).All(static stream => stream.DisposeCount == 1 && stream.Error is null));
+
+        async Task OpenAsync(int id, string answer)
+        {
+            await peer.SendAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"method":"test.stream/watch"}""");
+            StringAssert.Contains(peer.Take(), answer, $"{id}");
+        }
+    }
+
+    [TestMethod]
+    [Timeout(120_000)]
+    public async Task ClientReplacesStreamsAtTheLimit()
+    {
+        // The service opens and ends its streams on another thread, so an end comes long after the message that asks for it.
+        using var context = new QueueContext();
+        const int count = 4;
+        var pair = new StreamPair(new StreamService { Watch = WatchAsync }, new JsonRpcOptions { MaxStreams = count, Context = context });
+        await Task.WhenAll(Enumerable.Range(0, count).Select(reader => Task.Run(async () =>
+        {
+            var random = new Random(reader);
+            for (var round = 0; round < 3_000; round++)
+            {
+                using var source = new CancellationTokenSource();
+                var values = pair.Client.WatchAsync(source.Token).GetAsyncEnumerator();
+                Assert.IsTrue(await values.MoveNextAsync());
+                switch (random.Next(4))
+                {
+                    case 0:
+                        break;
+                    case 1:
+                        Assert.IsTrue(await values.MoveNextAsync());
+                        break;
+                    case 2:
+                        // The next value never comes.
+                        Assert.IsTrue(await values.MoveNextAsync());
+                        var move = values.MoveNextAsync().AsTask();
+                        if (random.Next(2) == 0) await Task.Yield();
+                        source.Cancel();
+                        await Expect.CancelledAsync(move);
+                        break;
+                    case 3:
+                        Assert.IsTrue(await values.MoveNextAsync());
+                        var last = values.MoveNextAsync().AsTask();
+                        await values.DisposeAsync();
+                        Assert.IsFalse(await last);
+                        break;
+                }
+                await values.DisposeAsync();
+            }
+        }))).WaitAsync(TimeSpan.FromSeconds(100));
+
+        // The last ones still end on the context.
+        await pair.ClientConnection.CloseAsync();
+        await pair.ServiceConnection.Completion.WaitAsync(Expect.Limit);
+
+        static async IAsyncEnumerable<int> WatchAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            yield return 1;
+            await Task.Yield();
+            yield return 2;
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            finally
+            {
+                await Task.Yield();
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task CancellationIsSentBeforeTheCallerGoesOn(bool isDeadline)
+    {
+        // Otherwise the next stream of the caller could come first, when all places are taken.
+        var time = new ManualTime();
+        Task? move = null;
+        var isEndedBefore = false;
+        var transport = new TestTransport(message =>
+        {
+            if (System.Text.Encoding.UTF8.GetString(message.Json.Span).Contains("$/cancelRequest", StringComparison.Ordinal)) isEndedBefore = SpinWait.SpinUntil(() => move!.IsCompleted, 100);
+            return default;
+        });
+        var connection = new JsonRpcConnection(transport, new JsonRpcOptions { TimeProvider = time });
+        connection.Start();
+        using var source = new CancellationTokenSource();
+        move = connection.GetClient<IStreams>().WatchAsync(source.Token).GetAsyncEnumerator().MoveNextAsync().AsTask();
+        if (isDeadline)
+        {
+            time.Advance(TimeSpan.FromMinutes(1));
+            await Expect.ErrorAsync(JsonRpcErrorCodes.DeadlineExceeded, move);
+        }
+        else
+        {
+            source.Cancel();
+            await Expect.CancelledAsync(move);
+        }
+        Assert.IsFalse(isEndedBefore);
+        transport.End();
     }
 
     [TestMethod]

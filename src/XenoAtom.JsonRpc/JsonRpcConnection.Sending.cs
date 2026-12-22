@@ -422,7 +422,7 @@ public sealed partial class JsonRpcConnection
     private void EndCalls(bool areOneWayKept)
     {
         List<(PendingCall Call, bool HasNotRun)>? calls = null;
-        List<MessageBuffer>? dropped = null;
+        List<MessageBuffer>? answers = null;
         JsonRpcException? reason;
         bool isReasonOfOtherSide;
         lock (_gate)
@@ -451,16 +451,16 @@ public sealed partial class JsonRpcConnection
                 {
                     // A call that goes on keeps its buffer.
                     if (areOneWayKept && part.Call is not { Method.IsOneWay: false }) Enqueue(part);
-                    else if (part.Call is null) (dropped ??= []).Add(part.Buffer);
+                    else if (part.Call is null) (answers ??= []).Add(part.Buffer);
                     else part.Call.TryDrop();
                 }
             }
         }
 
-        // Disposing attachments is code of the user.
-        foreach (var buffer in dropped ?? []) buffer.Release();
-        if (calls is null) return;
-        foreach (var (call, hasNotRun) in calls) call.OnConnectionEnded(this, hasNotRun, reason, isReasonOfOtherSide);
+        foreach (var (call, hasNotRun) in calls ?? []) call.OnConnectionEnded(this, hasNotRun, reason, isReasonOfOtherSide);
+
+        // Not under the lock, because this disposes their attachments: code of the user, which can take its time.
+        foreach (var answer in answers ?? []) answer.Release();
     }
 
     /// <summary>Gets whether the call is an open one of this connection. It can have ended, or have gone to another connection. Under the lock.</summary>
@@ -577,8 +577,9 @@ public sealed partial class JsonRpcConnection
             foreach (var call in expired)
             {
                 // Nobody else changes the call: it is in no table, and a cancellation does not find it anymore.
-                call.Expire(call.IsSent);
+                // The other side is told first, before a message that the caller sends next.
                 if (call.IsSent && !call.Method.IsOneWay) Post(MessageWriter.WriteCancel(call.Id));
+                call.Expire(call.IsSent);
             }
         }
 

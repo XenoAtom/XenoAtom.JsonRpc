@@ -28,6 +28,9 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
     /// <summary>Gets the number that the other side uses for the stream.</summary>
     internal long Token { get; } = connection.CreateToken();
 
+    /// <summary>Whether the stream does not count anymore for <see cref="JsonRpcOptions.MaxStreams"/>. The connection sets it under its lock.</summary>
+    internal bool IsPlaceFree;
+
     protected JsonRpcConnection Connection { get; } = connection;
 
     protected bool IsOnContext => Connection.IsOnContext;
@@ -66,6 +69,7 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
     /// <summary>Ends the stream because nobody reads it anymore. The enumerator is disposed when its <c>MoveNextAsync</c> has ended.</summary>
     internal void End()
     {
+        Connection.FreePlace(this);
         JsonRpcCall? next;
         bool isOwner;
         lock (_gate)

@@ -20,13 +20,20 @@ internal sealed class Handle(Handles all, string name) : IDisposable
 
     public int DisposeCount => Volatile.Read(ref _disposeCount);
 
+    /// <summary>What the disposal does.</summary>
+    public Action? Disposing { get; init; }
+
     public Handle Copy()
     {
         ObjectDisposedException.ThrowIf(DisposeCount > 0, this);
         return all.Create(Name);
     }
 
-    public void Dispose() => Interlocked.Increment(ref _disposeCount);
+    public void Dispose()
+    {
+        Interlocked.Increment(ref _disposeCount);
+        Disposing?.Invoke();
+    }
 }
 
 /// <summary>All handles of a test, the copies of the transport included.</summary>
@@ -36,9 +43,9 @@ internal sealed class Handles
 
     public int Count => _all.Count;
 
-    public Handle Create(string name)
+    public Handle Create(string name, Action? disposing = null)
     {
-        var handle = new Handle(this, name);
+        var handle = new Handle(this, name) { Disposing = disposing };
         _all.Enqueue(handle);
         return handle;
     }

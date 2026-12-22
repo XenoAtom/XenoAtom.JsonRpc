@@ -26,7 +26,8 @@ public static class JsonRpcAttachments
     /// <param name="value">The attachment.</param>
     /// <returns>Its position in the message, which the converter writes into the JSON.</returns>
     /// <remarks>
-    /// When a message gets more attachments than <see cref="JsonRpcContractAttribute.MaxAttachments"/> or <see cref="IJsonRpcTransport.MaxAttachments"/> allows, its call fails with <see cref="JsonRpcErrorCodes.Exhausted"/>.
+    /// <para>When a message gets more attachments than <see cref="JsonRpcContractAttribute.MaxAttachments"/> or <see cref="IJsonRpcTransport.MaxAttachments"/> allows, its call fails with <see cref="JsonRpcErrorCodes.Exhausted"/>.</para>
+    /// <para>The converter has to throw when the attachment cannot be sent, for example because it is already disposed. Then only this call fails. A transport that finds it later ends the connection.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">This thread writes no message that can have attachments.</exception>
     public static int Add(IDisposable value)
