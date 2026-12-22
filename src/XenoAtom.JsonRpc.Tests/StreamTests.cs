@@ -244,6 +244,52 @@ public sealed class StreamTests
     }
 
     [TestMethod]
+    [DataRow(64, 1)]
+    [DataRow(128, 1)]
+    [DataRow(1, 40_000)]
+    public async Task ServiceWaitsAfterAFullAnswer(int count, int length)
+    {
+        var stream = new TestStream<string>();
+        for (var i = 0; i < count; i++) stream.Send(new string('x', length));
+        var (_, peer) = Peer.Connect(service: new StreamService { Texts = _ => stream });
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":1,"method":"test.stream/texts"}""");
+        var id = 2;
+        for (; stream.MoveCount < count; id++) await peer.SendAsync(Next(id));
+        peer.Received.Clear();
+
+        // The last answer was full, so the next value was not asked for. An answer without a value would be an error.
+        await peer.SendAsync(Next(id));
+        Assert.AreEqual(count + 1, stream.MoveCount);
+        Assert.IsEmpty(peer.Received);
+        stream.Send("y");
+        Assert.AreEqual($$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{"values":["y"],"finished":false}}""", peer.Take());
+    }
+
+    [TestMethod]
+    public async Task ValuesArriveInOrderWithRandomPausesAndSizes()
+    {
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var random = new Random(seed);
+            var pauses = random.Next(3) switch { 0 => 2, 1 => 64, _ => 200 };
+            var expected = Enumerable.Range(0, random.Next(400)).Select(i => new string((char)('a' + (i % 26)), random.Next(50) == 0 ? random.Next(60_000) : random.Next(20))).ToArray();
+            var pair = new StreamPair(new StreamService { Texts = _ => WriteAsync() });
+            var values = new List<string>();
+            await foreach (var value in pair.Client.TextsAsync(default)) values.Add(value);
+            CollectionAssert.AreEqual(expected, values, $"Seed {seed}");
+
+            async IAsyncEnumerable<string> WriteAsync()
+            {
+                foreach (var value in expected)
+                {
+                    if (random.Next(pauses) == 0) await Task.Yield();
+                    yield return value;
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task ValueThatIsTooLargeEndsTheStream()
     {
         foreach (var hasValueBefore in new[] { false, true })
