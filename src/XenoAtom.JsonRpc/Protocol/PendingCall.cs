@@ -78,7 +78,21 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     {
         // Nobody else knows the call yet, so only the cancellation can end it before the field is set, and it does not need the field.
         if (cancellationToken.CanBeCanceled) _registration = cancellationToken.UnsafeRegister(static state => ((PendingCall)state!).Cancel(), this);
-        Send(ended);
+
+        // The other answers of a group would wait for the next value of a stream.
+        if (OpenGroup.Current is not { } group || Method == EnumeratorMethods.Next || !TryJoin(group)) Send(ended);
+    }
+
+    /// <summary>Sends a call of a group that could not be added with the other ones, because the connection has ended.</summary>
+    internal void SendAlone() => Send(null);
+
+    /// <summary>Gives the message of a call back that ended before it was sent.</summary>
+    /// <returns><see langword="false"/> when the call has not ended.</returns>
+    internal bool TryDrop()
+    {
+        if (!HasEnded) return false;
+        OnMessageSent(Message);
+        return true;
     }
 
     /// <summary>Claims the right to end the call.</summary>
@@ -194,41 +208,74 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         Volatile.Read(ref Connection)?.Abandon(this);
     }
 
+    /// <summary>Adds the call to a group. The provider is asked now, so that the limits of the connection are known.</summary>
+    /// <returns><see langword="false"/> when another thread has ended the group.</returns>
+    private bool TryJoin(OpenGroup group)
+    {
+        if (GetConnection() is not { } connection) return true;
+        AddTrace(connection);
+        switch (group.Add(this, connection))
+        {
+            case OpenGroup.AddResult.Added:
+                return true;
+            case OpenGroup.AddResult.Closed:
+                return false;
+            case OpenGroup.AddResult.TooManyCalls:
+                Refuse(CreateExhausted($"The group has {nameof(JsonRpcOptions.MaxGroupCalls)} calls for this connection."));
+                return true;
+            case OpenGroup.AddResult.TooLarge:
+                Refuse(CreateExhausted($"With the call of {Name}, the group is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}."));
+                return true;
+            case OpenGroup.AddResult.TooManyAttachments:
+                Refuse(CreateExhausted($"With the call of {Name}, the group has more attachments than its transport allows."));
+                return true;
+            default:
+                throw new UnreachableException();
+        }
+    }
+
+    /// <summary>Asks the provider. When there is no connection, the call fails.</summary>
+    private JsonRpcConnection? GetConnection()
+    {
+        try
+        {
+            return provider.GetConnection() ?? throw new InvalidOperationException("The provider returned no connection.");
+        }
+        catch (JsonRpcException exception) when (!_mayHaveRun)
+        {
+            exception.IsFromClient = true;
+            Refuse(exception);
+        }
+        catch (Exception exception)
+        {
+            Refuse(CreateUnavailable(exception));
+        }
+        return null;
+    }
+
+    private void AddTrace(JsonRpcConnection connection)
+    {
+        if (_isTraced) return;
+
+        // This is still the code of the caller, whose activity is the parent.
+        _isTraced = true;
+        if (connection.Options.IsTracingEnabled) Message = Tracing.AddParent(Message);
+    }
+
     private void Send(JsonRpcConnection? ended)
     {
         while (true)
         {
-            JsonRpcConnection connection;
-            try
-            {
-                connection = provider.GetConnection() ?? throw new InvalidOperationException("The provider returned no connection.");
-            }
-            catch (JsonRpcException exception) when (!_mayHaveRun)
-            {
-                exception.IsFromClient = true;
-                Refuse(exception);
-                return;
-            }
-            catch (Exception exception)
-            {
-                Refuse(CreateUnavailable(exception));
-                return;
-            }
-
+            if (GetConnection() is not { } connection) return;
             if (connection == ended)
             {
                 RefuseEnded(connection);
                 return;
             }
 
-            if (!_isTraced)
-            {
-                // This is still the code of the caller, whose activity is the parent.
-                _isTraced = true;
-                if (connection.Options.IsTracingEnabled) Message = Tracing.AddParent(Message);
-            }
-
-            switch (connection.TryAdd(this))
+            AddTrace(connection);
+            var result = connection.TryAdd(this);
+            switch (result)
             {
                 case JsonRpcConnection.AddResult.Added:
                     return;
@@ -240,23 +287,22 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
                 case JsonRpcConnection.AddResult.Ended:
                     RefuseEnded(connection);
                     return;
-                case JsonRpcConnection.AddResult.TooLarge:
-                    Refuse(CreateExhausted($"The call of {Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}."));
-                    return;
-                case JsonRpcConnection.AddResult.TooManyAttachments:
-                    Refuse(CreateExhausted($"The call of {Name} has more attachments than its contract or its transport allows."));
-                    return;
-                case JsonRpcConnection.AddResult.TooManyCalls:
-                    Refuse(CreateExhausted($"The connection has {nameof(JsonRpcOptions.MaxCalls)} open calls."));
-                    return;
-                case JsonRpcConnection.AddResult.TooManyBytes:
-                    Refuse(CreateExhausted($"The connection has {nameof(JsonRpcOptions.MaxQueuedBytes)} waiting to be sent."));
-                    return;
                 default:
-                    throw new UnreachableException();
+                    Refuse(result);
+                    return;
             }
         }
     }
+
+    /// <summary>Refuses the call because of a limit.</summary>
+    internal void Refuse(JsonRpcConnection.AddResult result) => Refuse(CreateExhausted(result switch
+    {
+        JsonRpcConnection.AddResult.TooLarge => $"The call of {Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}.",
+        JsonRpcConnection.AddResult.TooManyAttachments => $"The call of {Name} has more attachments than its contract or its transport allows.",
+        JsonRpcConnection.AddResult.TooManyCalls => $"The connection has {nameof(JsonRpcOptions.MaxCalls)} open calls.",
+        JsonRpcConnection.AddResult.TooManyBytes => $"The connection has {nameof(JsonRpcOptions.MaxQueuedBytes)} waiting to be sent.",
+        _ => throw new UnreachableException(),
+    }));
 
     /// <summary>Ends the task of a call with attachments. Its caller can dispose them then, so this waits while the transport takes them.</summary>
     private void EndAfterHold(Action end)
@@ -264,7 +310,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         if (!Message.Attachments!.TryDefer(end)) end();
     }
 
-    private void Refuse(JsonRpcException exception)
+    internal void Refuse(JsonRpcException exception)
     {
         OnMessageSent(Message);
         Fail(exception);

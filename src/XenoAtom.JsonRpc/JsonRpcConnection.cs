@@ -273,6 +273,9 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             // From callbacks of the user.
         }
 
+        // After this, an answer is not sent anymore.
+        if (mode == EndMode.Tell) FlushGroups();
+
         TaskCompletionSource? pause;
         lock (_gate)
         {

@@ -73,7 +73,10 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end, Message
     /// <summary>Gives the buffer back, and disposes the attachments of an answer. Nobody can still read it.</summary>
     internal void Release()
     {
-        ArrayPool<byte>.Shared.Return(Array);
+        ReleaseBuffer();
         Attachments?.Release();
     }
+
+    /// <summary>Gives the buffer back. The attachments are in another message now.</summary>
+    internal void ReleaseBuffer() => ArrayPool<byte>.Shared.Return(Array);
 }

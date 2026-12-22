@@ -20,14 +20,15 @@ public sealed class JsonRpcCall
     private object? _running;
     private readonly RequestId _id;
     private Activity? _activity;
-    private int _isAnswered;
-    private int _position;
+    private bool _isAnswered;
+    private byte _position;
     private bool _areParametersRead;
     private bool _hasReturned;
 
-    internal JsonRpcCall(JsonRpcConnection connection, JsonRpcMethodInfo method, bool hasId, in RequestId id)
+    internal JsonRpcCall(JsonRpcConnection connection, JsonRpcMethodInfo method, bool hasId, in RequestId id, GroupAnswer? group)
     {
         _connection = connection;
+        Group = group;
         _id = id;
         Method = method;
         HasId = hasId;
@@ -44,6 +45,9 @@ public sealed class JsonRpcCall
     internal bool HasId { get; }
 
     internal RequestId Id => _id;
+
+    /// <summary>Gets where the answer goes when the call is a part of a group, otherwise <see langword="null"/>.</summary>
+    internal GroupAnswer? Group { get; }
 
     /// <summary>Gets whether this is one of <see cref="EnumeratorMethods"/>, and not a method of a contract.</summary>
     internal bool IsForStream { get; }
@@ -101,7 +105,7 @@ public sealed class JsonRpcCall
         }
 
         seen |= 1u << index;
-        _position = index + 1;
+        _position = (byte)(index + 1);
         return true;
     }
 
@@ -230,7 +234,7 @@ public sealed class JsonRpcCall
 
         if (HasId)
         {
-            End(error, TryAnswer() ? _connection.WriteError(_id, error) : null);
+            End(error, TryAnswer() ? _connection.WriteError(_id, error) : null, isError: true);
         }
         else
         {
@@ -250,7 +254,7 @@ public sealed class JsonRpcCall
     /// <summary>Answers that the call was cancelled, unless it was already answered. The method can still run.</summary>
     internal void AnswerCancelled()
     {
-        if (TryAnswer()) _connection.Post(_connection.WriteError(_id, new JsonRpcException(JsonRpcErrorCodes.Cancelled, "Cancelled")));
+        if (TryAnswer()) _connection.PostError(_id, new JsonRpcException(JsonRpcErrorCodes.Cancelled, "Cancelled"), Group);
     }
 
     internal void CancelToken()
@@ -284,7 +288,7 @@ public sealed class JsonRpcCall
     private void Complete<T>(T result, JsonTypeInfo<T> type)
     {
         // Only the JSON tells which attachments a result has, so it is also written when nobody gets it. TryComplete disposes them then.
-        if ((!HasId || Volatile.Read(ref _isAnswered) != 0) && Method.MaxAttachments == 0)
+        if ((!HasId || Volatile.Read(ref _isAnswered)) && Method.MaxAttachments == 0)
         {
             End(null, null);
             return;
@@ -364,12 +368,12 @@ public sealed class JsonRpcCall
     }
 
     /// <summary>Claims the right to answer, so that the caller gets exactly one answer.</summary>
-    private bool TryAnswer() => Interlocked.Exchange(ref _isAnswered, 1) == 0;
+    private bool TryAnswer() => !Interlocked.Exchange(ref _isAnswered, true);
 
-    private void End(JsonRpcException? error, MessageBuffer? answer)
+    private void End(JsonRpcException? error, MessageBuffer? answer, bool isError = false)
     {
         if (_activity is not null) Tracing.Stop(_activity, error);
-        _connection.EndServiceCall(this, answer);
+        _connection.EndServiceCall(this, answer, isError);
     }
 
     private int FindParameter(ref Utf8JsonReader json, byte[][] names)

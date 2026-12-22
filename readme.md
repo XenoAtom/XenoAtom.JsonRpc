@@ -6,7 +6,7 @@ XenoAtom.JsonRpc turns a C# interface into a [JSON-RPC 2.0](https://www.jsonrpc.
 
 > [!NOTE]
 > This library is in development. Its API can change until version 1.0.0.
-> Calls, streams and attachments work, over the memory transport or one of your own. Groups and the transports for WebSocket and pipes are not there yet: they throw `NotImplementedException`.
+> Calls, groups, streams and attachments work, over the memory transport or one of your own. The transports for WebSocket and pipes are not there yet: they throw `NotImplementedException`.
 
 ## 🪪 License
 

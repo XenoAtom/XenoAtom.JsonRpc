@@ -1,0 +1,122 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+namespace XenoAtom.JsonRpc;
+
+/// <summary>
+/// The calls that a thread has made since <see cref="JsonRpcGroup.Begin"/>.
+/// </summary>
+internal sealed class OpenGroup
+{
+    /// <summary>The most bytes that a group adds to each of its calls: a comma and the number of its attachments.</summary>
+    private const int MaxExtraBytes = 28;
+
+    [ThreadStatic]
+    private static OpenGroup? t_current;
+
+    // A forgotten group can be disposed by another thread, while this one still makes calls.
+    private readonly Lock _gate = new();
+    private readonly List<Part> _parts = [];
+    private bool _isClosed;
+
+    /// <summary>What <see cref="Add"/> did with a call.</summary>
+    internal enum AddResult
+    {
+        Added,
+        Closed,
+        TooManyCalls,
+        TooLarge,
+        TooManyAttachments,
+    }
+
+    /// <summary>Gets the group of this thread, or <see langword="null"/>.</summary>
+    internal static OpenGroup? Current
+    {
+        get
+        {
+            var group = t_current;
+            if (group is null || !Volatile.Read(ref group._isClosed)) return group;
+
+            // Another thread has disposed it.
+            t_current = null;
+            return null;
+        }
+    }
+
+    /// <summary>Begins a group.</summary>
+    /// <returns><see langword="null"/> when the thread already has one.</returns>
+    internal static OpenGroup? Begin() => Current is null ? t_current = new OpenGroup() : null;
+
+    /// <summary>Changes the group of this thread. With the memory transport a service can be called while the caller has an open group, which its calls must not join.</summary>
+    /// <returns>The previous one.</returns>
+    internal static OpenGroup? Set(OpenGroup? group)
+    {
+        var previous = t_current;
+        t_current = group;
+        return previous;
+    }
+
+    /// <summary>Adds a call.</summary>
+    internal AddResult Add(PendingCall call, JsonRpcConnection connection)
+    {
+        var maxAttachments = call.Message.Attachments is null ? 0 : connection.TransportMaxAttachments;
+        lock (_gate)
+        {
+            if (_isClosed) return AddResult.Closed;
+            var part = _parts.Find(part => part.Connection == connection);
+            if (part is null) _parts.Add(part = new Part(connection));
+
+            // Those that were cancelled meanwhile do not leave.
+            part.Calls.RemoveAll(static call => call.TryDrop());
+
+            // With its longest id. The first call can still be sent alone, so the connection decides whether it is too large.
+            var length = call.Message.Length + MaxExtraBytes;
+            var attachmentCount = call.Message.Attachments?.Count ?? 0;
+            if (part.Calls.Count >= connection.Options.MaxGroupCalls) return AddResult.TooManyCalls;
+            if (part.Calls.Count > 0 && part.GetLength() + length + 2 > connection.Options.MaxMessageBytes) return AddResult.TooLarge;
+            if (attachmentCount > 0 && part.Calls.Count > 0 && part.GetAttachmentCount() + attachmentCount > maxAttachments) return AddResult.TooManyAttachments;
+            part.Calls.Add(call);
+            return AddResult.Added;
+        }
+    }
+
+    /// <summary>Sends the calls.</summary>
+    /// <exception cref="InvalidOperationException">The group belongs to another thread, or it has ended.</exception>
+    internal void End()
+    {
+        var isOwner = t_current == this;
+        bool wasClosed;
+        lock (_gate)
+        {
+            wasClosed = _isClosed;
+            Volatile.Write(ref _isClosed, true);
+        }
+        if (isOwner) t_current = null;
+        if (wasClosed) throw new InvalidOperationException("The group was already disposed.");
+
+        if (!isOwner)
+        {
+            const string message = "The group belongs to another thread. There must be no await between its beginning and its end.";
+            foreach (var part in _parts)
+            {
+                foreach (var call in part.Calls) call.Refuse(new JsonRpcException(JsonRpcErrorCodes.WrongState, message) { IsFromClient = true });
+            }
+            throw new InvalidOperationException(message);
+        }
+
+        foreach (var part in _parts) part.Connection.AddGroup(part.Calls);
+    }
+
+    /// <summary>The calls for one connection.</summary>
+    private sealed class Part(JsonRpcConnection connection)
+    {
+        internal JsonRpcConnection Connection { get; } = connection;
+
+        internal List<PendingCall> Calls { get; } = [];
+
+        internal int GetLength() => Calls.Sum(static call => call.Message.Length + MaxExtraBytes);
+
+        internal int GetAttachmentCount() => Calls.Sum(static call => call.Message.Attachments?.Count ?? 0);
+    }
+}

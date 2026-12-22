@@ -16,7 +16,7 @@ internal struct Envelope
     private bool _hasNoValidId;
 
     /// <summary>The members that a call can have. The others belong to an answer.</summary>
-    private const Members CallMembers = Members.Version | Members.Id | Members.Method | Members.Params | Members.TraceParent | Members.TraceState;
+    private const Members CallMembers = Members.Version | Members.Id | Members.Method | Members.Params | Members.TraceParent | Members.TraceState | Members.Attachments;
 
     [Flags]
     private enum Members
@@ -30,7 +30,8 @@ internal struct Envelope
         Error = 32,
         TraceParent = 64,
         TraceState = 128,
-        Unknown = 256,
+        Attachments = 256,
+        Unknown = 512,
     }
 
     /// <summary>Gets the id, when <see cref="HasId"/>.</summary>
@@ -58,6 +59,12 @@ internal struct Envelope
     /// <summary>Gets <c>tracestate</c> as a JSON value, or an empty range.</summary>
     internal Range TraceState { get; private set; }
 
+    /// <summary>Gets how many attachments belong to this message. Only a message of a group tells it.</summary>
+    internal int AttachmentCount { get; private set; }
+
+    /// <summary>Gets whether the message is an array, which is a group of messages.</summary>
+    internal bool IsGroup { get; private set; }
+
     /// <summary>Gets whether objects or arrays are nested more deeply than allowed.</summary>
     internal bool IsTooDeep { get; private set; }
 
@@ -76,8 +83,12 @@ internal struct Envelope
     /// <summary>
     /// Reads a message completely, which also proves that it is JSON.
     /// </summary>
+    /// <param name="json">The message.</param>
+    /// <param name="maxDepth">See <see cref="IsTooDeep"/>.</param>
+    /// <param name="isInGroup">Whether it is a part of a group.</param>
+    /// <param name="envelope">The members.</param>
     /// <returns><see langword="false"/> when it is not JSON.</returns>
-    internal static bool TryRead(ReadOnlySpan<byte> json, int maxDepth, out Envelope envelope)
+    internal static bool TryRead(ReadOnlySpan<byte> json, int maxDepth, bool isInGroup, out Envelope envelope)
     {
         envelope = default;
 
@@ -89,10 +100,12 @@ internal struct Envelope
             if (reader.TokenType == JsonTokenType.StartObject)
             {
                 while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) envelope.ReadMember(ref reader, maxDepth);
+                if (!isInGroup && (envelope._members & Members.Attachments) != 0) envelope._isInvalid = true;
             }
             else
             {
                 envelope._isInvalid = true;
+                envelope.IsGroup = !isInGroup && reader.TokenType == JsonTokenType.StartArray;
                 envelope.Skip(ref reader, maxDepth);
             }
 
@@ -142,6 +155,10 @@ internal struct Envelope
                 {
                     Method = new Range(start + 1, start + 1 + reader.ValueSpan.Length);
                 }
+                break;
+            case Members.Attachments:
+                if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var count) && count >= 0) AttachmentCount = count;
+                else _isInvalid = true;
                 break;
             case Members.TraceParent or Members.TraceState when reader.TokenType != JsonTokenType.String:
                 _isInvalid = true;
@@ -206,6 +223,7 @@ internal struct Envelope
                 "error" => Members.Error,
                 "traceparent" => Members.TraceParent,
                 "tracestate" => Members.TraceState,
+                "attachments" => Members.Attachments,
                 _ => Members.Unknown,
             };
         }
@@ -219,6 +237,7 @@ internal struct Envelope
         if (name.SequenceEqual("error"u8)) return Members.Error;
         if (name.SequenceEqual("traceparent"u8)) return Members.TraceParent;
         if (name.SequenceEqual("tracestate"u8)) return Members.TraceState;
+        if (name.SequenceEqual("attachments"u8)) return Members.Attachments;
         return Members.Unknown;
     }
 }

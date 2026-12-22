@@ -66,7 +66,7 @@ public sealed class JsonRpcOptions
     /// <summary>Gets how many streams the other side can have open at the same time. The default is 64. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>
     public int MaxStreams { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
 
-    /// <summary>Gets how many calls a <see cref="JsonRpcGroup"/> can have for one connection. The default is 64. The call that does not fit fails when it is made.</summary>
+    /// <summary>Gets how many calls a <see cref="JsonRpcGroup"/> can have for one connection. The default is 64. The call that does not fit fails when it is made. More calls from the other side fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>
     public int MaxGroupCalls { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
 
     /// <summary>Gets how deep the objects and arrays of a message can be nested. The default is 32. A deeper message is an invalid request.</summary>

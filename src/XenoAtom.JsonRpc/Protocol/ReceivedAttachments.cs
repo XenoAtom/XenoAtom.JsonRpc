@@ -9,7 +9,7 @@ namespace XenoAtom.JsonRpc;
 /// <summary>
 /// The attachments of a message that is read. Each one belongs to the connection until a converter takes it.
 /// </summary>
-internal sealed class ReceivedAttachments(JsonRpcConnection connection, IReadOnlyList<IDisposable> items)
+internal sealed class ReceivedAttachments(JsonRpcConnection connection, IEnumerable<IDisposable> items)
 {
     private readonly IDisposable?[] _items = [.. items];
     private readonly List<IDisposable> _taken = [];
@@ -27,6 +27,16 @@ internal sealed class ReceivedAttachments(JsonRpcConnection connection, IReadOnl
         _items[index] = null;
         _taken.Add(item);
         return value;
+    }
+
+    /// <summary>Takes those of the next message of a group out of this one.</summary>
+    /// <param name="start">The first one.</param>
+    /// <param name="count">Their number, which is not larger than what is there.</param>
+    internal ReceivedAttachments Split(int start, int count)
+    {
+        var part = new ReceivedAttachments(connection, _items[start..(start + count)]!);
+        Array.Clear(_items, start, count);
+        return part;
     }
 
     /// <summary>Disposes also those that were taken, because the code that would get them never does.</summary>
