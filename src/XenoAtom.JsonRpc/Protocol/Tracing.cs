@@ -4,20 +4,37 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
-/// The activities of the methods of services, for tracing.
+/// The parent of a call, and the activities of the methods of services.
 /// </summary>
-internal static class ServiceActivity
+/// <remarks>
+/// The first use of <see cref="Activity"/> in a process takes time, so all uses are here, and nothing here runs without <see cref="JsonRpcOptions.IsTracingEnabled"/>.
+/// The methods that others call are not inlined, because the JIT would load the types for the caller.
+/// </remarks>
+internal static class Tracing
 {
     private static readonly ActivitySource s_source = new("XenoAtom.JsonRpc");
+
+    /// <summary>Adds the current activity to a call that is written.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static MessageBuffer AddParent(MessageBuffer call) => Activity.Current is { IdFormat: ActivityIdFormat.W3C, Id: { } id } activity ? MessageWriter.AddTrace(call, id, activity.TraceStateString) : call;
+
+    /// <summary>Forgets the current activity. It is not the parent of what this async method does.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ClearCurrent()
+    {
+        if (Activity.Current is not null) Activity.Current = null;
+    }
 
     /// <summary>Starts the activity of a method, when somebody listens.</summary>
     /// <param name="method">The method.</param>
     /// <param name="traceParent">The JSON value of <c>traceparent</c>, or nothing.</param>
     /// <param name="traceState">The JSON value of <c>tracestate</c>, or nothing.</param>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static Activity? Start(JsonRpcMethodInfo method, ReadOnlySpan<byte> traceParent, ReadOnlySpan<byte> traceState)
     {
         if (!s_source.HasListeners()) return null;
@@ -34,6 +51,7 @@ internal static class ServiceActivity
     }
 
     /// <summary>Ends the activity.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static void Stop(Activity activity, JsonRpcException? error)
     {
         if (error is not null)

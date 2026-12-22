@@ -55,7 +55,7 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     }
 
     /// <summary>Ends a call that was begun with <see cref="BeginCall"/>.</summary>
-    internal MessageBuffer EndCall(JsonRpcMethodInfo method, Activity? activity)
+    internal MessageBuffer EndCall(JsonRpcMethodInfo method)
     {
         if (method.Parameters.Count > 0)
         {
@@ -63,21 +63,23 @@ internal sealed class MessageWriter : IBufferWriter<byte>
             Json.Flush();
         }
 
-        if (activity is { IdFormat: ActivityIdFormat.W3C, Id: { } traceParent })
-        {
-            Append(",\"traceparent\":\""u8);
-            AppendAscii(traceParent);
-            Append("\""u8);
-            if (activity.TraceStateString is { Length: > 0 } traceState)
-            {
-                Append(",\"tracestate\":\""u8);
-                Append(JsonEncodedText.Encode(traceState, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).EncodedUtf8Bytes);
-                Append("\""u8);
-            }
-        }
-
         Append("}"u8);
         return Detach();
+    }
+
+    /// <summary>Adds the members for tracing to a call that is not sent yet.</summary>
+    internal static MessageBuffer AddTrace(MessageBuffer call, string traceParent, string? traceState)
+    {
+        var writer = Rent();
+        writer._length = MessageBuffer.MaxPrefixLength;
+
+        // Without the brace at the end.
+        writer.Append(call.Memory.Span[MessageBuffer.MaxPrefixLength..^1]);
+        call.Release();
+        writer.AppendTextMember(",\"traceparent\":\""u8, traceParent);
+        if (!string.IsNullOrEmpty(traceState)) writer.AppendTextMember(",\"tracestate\":\""u8, traceState);
+        writer.Append("}"u8);
+        return writer.Detach();
     }
 
     internal static MessageBuffer WriteResult<T>(in RequestId id, T value, JsonTypeInfo<T> type)
@@ -179,9 +181,7 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         }
         else
         {
-            Append("\""u8);
-            Append(JsonEncodedText.Encode(id.Text, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).EncodedUtf8Bytes);
-            Append("\""u8);
+            AppendTextMember("\""u8, id.Text);
         }
     }
 
@@ -193,11 +193,12 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         _length += count;
     }
 
-    private void AppendAscii(string value)
+    /// <summary>Writes a text after its opening quote.</summary>
+    private void AppendTextMember(ReadOnlySpan<byte> head, string value)
     {
-        EnsureFree(value.Length);
-        System.Text.Encoding.ASCII.GetBytes(value, _buffer.AsSpan(_length));
-        _length += value.Length;
+        Append(head);
+        Append(JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).EncodedUtf8Bytes);
+        Append("\""u8);
     }
 
     private void Append(ReadOnlySpan<byte> bytes)

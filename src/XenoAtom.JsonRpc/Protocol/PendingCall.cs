@@ -23,6 +23,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     private int _hasEnded;
     private bool _hasMoved;
     private bool _mayHaveRun;
+    private bool _isTraced;
     private CancellationTokenRegistration _registration;
 
     internal JsonRpcMethodInfo Method { get; } = method;
@@ -190,6 +191,13 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
             {
                 Refuse(CreateUnavailable(ended.EndReason));
                 return;
+            }
+
+            if (!_isTraced)
+            {
+                // This is still the code of the caller, whose activity is the parent.
+                _isTraced = true;
+                if (connection.Options.IsTracingEnabled) Message = Tracing.AddParent(Message);
             }
 
             switch (connection.TryAdd(this))

@@ -2,7 +2,6 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -35,7 +34,7 @@ public readonly ref struct JsonRpcRequest
     /// <returns>The task of the call.</returns>
     public Task SendAsync()
     {
-        var message = _writer.EndCall(_method, Activity.Current);
+        var message = _writer.EndCall(_method);
         if (_cancellationToken.IsCancellationRequested)
         {
             message.Release();
@@ -56,7 +55,7 @@ public readonly ref struct JsonRpcRequest
     public Task<T> SendAsync<T>(JsonTypeInfo<T> type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        var message = _writer.EndCall(_method, Activity.Current);
+        var message = _writer.EndCall(_method);
         if (_cancellationToken.IsCancellationRequested)
         {
             message.Release();

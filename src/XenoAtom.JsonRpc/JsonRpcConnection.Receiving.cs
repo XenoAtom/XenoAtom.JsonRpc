@@ -38,7 +38,7 @@ public sealed partial class JsonRpcConnection
     {
         // Both flow into the methods of the services, and an async method restores them for its caller.
         s_current.Value = this;
-        if (Activity.Current is not null) Activity.Current = null;
+        if (Options.IsTracingEnabled) Tracing.ClearCurrent();
 
         try
         {
@@ -153,9 +153,9 @@ public sealed partial class JsonRpcConnection
             return;
         }
 
-        var activity = ServiceActivity.Start(method, json[envelope.TraceParent], json[envelope.TraceState]);
+        var activity = Options.IsTracingEnabled ? Tracing.Start(method, json[envelope.TraceParent], json[envelope.TraceState]) : null;
         call.Invoke(served, json[envelope.Params], activity);
-        if (activity is not null) Activity.Current = null;
+        if (activity is not null) Tracing.ClearCurrent();
     }
 
     private bool IsAllowed(JsonRpcMethodInfo method, string permission)

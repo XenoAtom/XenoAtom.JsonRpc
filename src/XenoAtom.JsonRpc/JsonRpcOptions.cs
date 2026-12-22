@@ -34,6 +34,12 @@ public sealed class JsonRpcOptions
     /// </summary>
     public Action<JsonRpcFailure>? OnFailure { get; init; }
 
+    /// <summary>
+    /// Gets whether calls tell the current <see cref="System.Diagnostics.Activity"/> to the other side, and methods of services get an activity of their own when somebody listens to the source <c>XenoAtom.JsonRpc</c>. The default is <see langword="true"/>.
+    /// </summary>
+    /// <remarks>The first use of <see cref="System.Diagnostics.Activity"/> in a process takes about 0.2 ms with NativeAOT and 5 ms without. A program that must start fast and does not trace can save this time.</remarks>
+    public bool IsTracingEnabled { get; init; } = true;
+
     /// <summary>Gets how long a call can take when its method has no <see cref="DeadlineAttribute"/>. The default is 10 seconds. <see cref="Timeout.InfiniteTimeSpan"/> means no deadline.</summary>
     public TimeSpan Deadline { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, Timeout.InfiniteTimeSpan); field = value; } } = TimeSpan.FromSeconds(10);
 

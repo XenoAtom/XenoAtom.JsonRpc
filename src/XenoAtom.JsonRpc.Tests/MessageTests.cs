@@ -238,6 +238,24 @@ public sealed class MessageTests
     }
 
     [TestMethod]
+    public async Task TracingCanBeTurnedOff()
+    {
+        using var listener = new ActivityListener { ShouldListenTo = source => source.Name is "XenoAtom.JsonRpc" or "Tests", Sample = (ref _) => ActivitySamplingResult.AllData };
+        ActivitySource.AddActivityListener(listener);
+        using var source = new ActivitySource("Tests");
+        var options = new JsonRpcOptions { IsTracingEnabled = false };
+
+        var (connection, peer) = Peer.Connect(options);
+        using (source.StartActivity("caller")) _ = connection.GetClient<IHandWritten>().GetStateAsync(default);
+        Assert.AreEqual("""{"jsonrpc":"2.0","id":1,"method":"test.hand/getState"}""", peer.Take());
+
+        var seen = new Activity("none");
+        (_, peer) = Peer.Connect(options, new HandWrittenService { GetState = _ => { seen = Activity.Current; return Task.FromResult(HandWrittenService.DefaultState); } });
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":1,"method":"test.hand/getState","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}""");
+        Assert.IsNull(seen);
+    }
+
+    [TestMethod]
     [DataRow("""{"jsonrpc":"2.0","id":1,"method":"test.hand/other"}""", """{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}""")]
     [DataRow("""{"jsonrpc":"2.0","id":1,"method":"$/cancelRequest","params":{"id":1}}""", """{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}""")]
     [DataRow("""{"jsonrpc":"2.0","id":1}""", null)]

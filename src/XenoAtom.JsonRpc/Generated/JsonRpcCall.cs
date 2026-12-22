@@ -302,7 +302,7 @@ public sealed class JsonRpcCall
 
     private void End(JsonRpcException? error, MessageBuffer? answer)
     {
-        if (_activity is not null) ServiceActivity.Stop(_activity, error);
+        if (_activity is not null) Tracing.Stop(_activity, error);
         _connection.EndServiceCall(this, answer);
     }
 
