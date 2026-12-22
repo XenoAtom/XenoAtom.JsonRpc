@@ -53,6 +53,17 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end)
         return new MessageBuffer(copy, MaxPrefixLength, end);
     }
 
+    /// <summary>Gets the content of a call without its beginning, to keep it for longer.</summary>
+    internal byte[] ToArray() => Array.AsSpan(MaxPrefixLength, end - MaxPrefixLength).ToArray();
+
+    /// <summary>Makes a call from what <see cref="ToArray"/> returned.</summary>
+    internal static MessageBuffer FromArray(byte[] content)
+    {
+        var array = ArrayPool<byte>.Shared.Rent(MaxPrefixLength + content.Length);
+        content.CopyTo(array, MaxPrefixLength);
+        return new MessageBuffer(array, MaxPrefixLength, MaxPrefixLength + content.Length);
+    }
+
     /// <summary>Gives the buffer back. Nobody can still read it.</summary>
     internal void Release() => ArrayPool<byte>.Shared.Return(Array);
 }

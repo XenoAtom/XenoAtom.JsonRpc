@@ -329,6 +329,24 @@ public sealed class MessageTests
     }
 
     [TestMethod]
+    [DataRow("""{"radius":3}""")]
+    [DataRow("""{"$type":"square"}""")]
+    [DataRow("null")]
+    public async Task ObjectOfAnUnknownTypeIsAWrongParameter(string shape)
+    {
+        var failures = new List<JsonRpcFailure>();
+        var service = new ShapeService();
+        var (_, peer) = Peer.Connect(new JsonRpcOptions { OnFailure = failures.Add }, service);
+        await peer.SendAsync($$"""{"jsonrpc":"2.0","id":1,"method":"test.shape/draw","params":[{{shape}}]}""");
+        Assert.AreEqual("""{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"The parameter 'shape' has a wrong value"}}""", peer.Take());
+        Assert.IsEmpty(failures);
+
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"test.shape/draw","params":[{"$type":"circle","radius":3}]}""");
+        Assert.AreEqual("""{"jsonrpc":"2.0","id":2,"result":null}""", peer.Take());
+        Assert.AreEqual(new Circle(3), service.Shapes.Single());
+    }
+
+    [TestMethod]
     [DataRow(""" "result":7 """)]
     [DataRow(""" "result":null """)]
     [DataRow(""" "result":{"now":"2026-12-22T18:00:00+00:00"} """)]

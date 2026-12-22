@@ -25,16 +25,28 @@ internal sealed class Peer
     /// <summary>Ends when the connection has closed its transport.</summary>
     public TaskCompletionSource Closed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>Connects to a new connection.</summary>
+    /// <param name="options">Its settings.</param>
+    /// <param name="service">What it serves: nothing, one of the services of the tests, or an array of them.</param>
+    /// <param name="isReading">Whether the peer reads at once.</param>
+    /// <param name="isStarted">Whether the connection is started.</param>
     public static (JsonRpcConnection Connection, Peer Peer) Connect(JsonRpcOptions? options = null, object? service = null, bool isReading = true, bool isStarted = true)
     {
         var (one, two) = JsonRpcMemoryTransport.CreatePair();
         var connection = new JsonRpcConnection(one, options);
-        if (service is HandWritten.IHandWritten contract) connection.Serve(contract);
-        if (service is ILarge large) connection.Serve(large);
+        foreach (var item in service as object[] ?? [service!]) Serve(connection, item);
         var peer = new Peer(two);
         if (isReading) peer.Read();
         if (isStarted) connection.Start();
         return (connection, peer);
+    }
+
+    private static void Serve(JsonRpcConnection connection, object? service)
+    {
+        if (service is HandWritten.IHandWritten contract) connection.Serve(contract);
+        if (service is ILarge large) connection.Serve(large);
+        if (service is IStreams streams) connection.Serve(streams);
+        if (service is IShapes shapes) connection.Serve(shapes);
     }
 
     public void Read() => _ = ReadAsync();

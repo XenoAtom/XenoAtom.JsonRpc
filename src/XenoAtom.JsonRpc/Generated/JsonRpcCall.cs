@@ -16,8 +16,8 @@ public sealed class JsonRpcCall
 {
     private readonly JsonRpcConnection _connection;
 
-    // It is not used again for another call and not disposed, because the service can keep its token.
-    private readonly CancellationTokenSource _source = new();
+    // The CancellationTokenSource of the method, later the ServedStream that has taken it over. The source is not used again for another call and not disposed, because the service can keep its token.
+    private object? _running;
     private readonly RequestId _id;
     private Activity? _activity;
     private int _isAnswered;
@@ -31,10 +31,12 @@ public sealed class JsonRpcCall
         _id = id;
         Method = method;
         HasId = hasId;
+        IsForStream = method == EnumeratorMethods.Next || method == EnumeratorMethods.Abort;
+        if (!IsForStream) _running = new CancellationTokenSource();
     }
 
     /// <summary>Gets the token for the method of the service. It is cancelled when the caller cancels the call and when the connection ends.</summary>
-    public CancellationToken CancellationToken => _source.Token;
+    public CancellationToken CancellationToken => _running is CancellationTokenSource source ? source.Token : default;
 
     internal JsonRpcMethodInfo Method { get; }
 
@@ -42,6 +44,16 @@ public sealed class JsonRpcCall
     internal bool HasId { get; }
 
     internal RequestId Id => _id;
+
+    /// <summary>Gets whether this is one of <see cref="EnumeratorMethods"/>, and not a method of a contract.</summary>
+    internal bool IsForStream { get; }
+
+    /// <summary>Gets or sets the stream that the call opens or reads.</summary>
+    internal ServedStream? Stream
+    {
+        get => _running as ServedStream;
+        set => _running = value;
+    }
 
     // The connection keeps the calls that run in a list, under its lock.
     internal JsonRpcCall? Next;
@@ -143,7 +155,35 @@ public sealed class JsonRpcCall
     /// <typeparam name="T">The type of a value.</typeparam>
     /// <param name="values">The stream of the service.</param>
     /// <param name="type">Writes a value, from <see cref="JsonRpcTypes.ForAnswers"/>.</param>
-    public void Return<T>(IAsyncEnumerable<T> values, JsonTypeInfo<T> type) => throw new NotImplementedException();
+    public void Return<T>(IAsyncEnumerable<T> values, JsonTypeInfo<T> type)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        ArgumentNullException.ThrowIfNull(type);
+        if (!HasId) throw new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "A call for a stream needs an id");
+        var enumerator = values.GetAsyncEnumerator(CancellationToken);
+        _hasReturned = true;
+        var stream = new ServedStream<T>(_connection, Method, (CancellationTokenSource)_running!, enumerator, type);
+        Stream = stream;
+        stream.Start(this);
+    }
+
+    /// <summary>Answers <c>$/enumerator/next</c>.</summary>
+    internal void ReturnNext(long token)
+    {
+        _hasReturned = true;
+        var stream = _connection.FindStream(token);
+        if (!HasId) Fail(new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "A call for the next values needs an id"));
+        else if (stream is null) Fail(ServedStream.CreateUnknown());
+        else stream.Next(this);
+    }
+
+    /// <summary>Answers <c>$/enumerator/abort</c>. A stream that is not known has ended while this message was on its way.</summary>
+    internal void ReturnAbort(long token)
+    {
+        _hasReturned = true;
+        _connection.FindStream(token)?.End();
+        Complete();
+    }
 
     /// <summary>Reads the parameters and calls the method of the service. It never throws.</summary>
     internal void Invoke(ServedMethod method, ReadOnlySpan<byte> parameters, Activity? activity)
@@ -159,9 +199,9 @@ public sealed class JsonRpcCall
         {
             Fail(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message, exception));
         }
-        catch (Exception exception) when (!_areParametersRead && exception is JsonException or FormatException or InvalidOperationException or OverflowException)
+        catch (Exception exception) when (!_areParametersRead && exception is JsonException or FormatException or InvalidOperationException or OverflowException or NotSupportedException)
         {
-            // The text of the exception can name types of the service, so it stays here.
+            // System.Text.Json throws NotSupportedException for an abstract type without "$type". The text of the exception can name types of the service, so it stays here.
             var name = _position > 0 ? $"The parameter '{Method.Parameters[_position - 1]}' has a wrong value" : "The parameters are not valid";
             Fail(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, name, exception));
         }
@@ -178,7 +218,7 @@ public sealed class JsonRpcCall
         {
             OperationCanceledException => new JsonRpcException(JsonRpcErrorCodes.Cancelled, "Cancelled"),
             JsonRpcException { IsFromClient: false } known => known,
-            _ => new JsonRpcException(JsonRpcErrorCodes.InternalError, "Internal error", exception) { Reference = _connection.ReportFailure(Method, exception) },
+            _ => new JsonRpcException(JsonRpcErrorCodes.InternalError, "Internal error", exception) { Reference = _connection.ReportFailure(Stream?.Method ?? Method, exception) },
         };
 
         if (HasId)
@@ -196,21 +236,37 @@ public sealed class JsonRpcCall
     /// <summary>Answers that the call was cancelled, then cancels the method, which can still run.</summary>
     internal void Cancel()
     {
-        if (TryAnswer()) _connection.Post(_connection.WriteError(_id, new JsonRpcException(JsonRpcErrorCodes.Cancelled, "Cancelled")));
+        AnswerCancelled();
         CancelToken();
+    }
+
+    /// <summary>Answers that the call was cancelled, unless it was already answered. The method can still run.</summary>
+    internal void AnswerCancelled()
+    {
+        if (TryAnswer()) _connection.Post(_connection.WriteError(_id, new JsonRpcException(JsonRpcErrorCodes.Cancelled, "Cancelled")));
     }
 
     internal void CancelToken()
     {
-        try
+        switch (Volatile.Read(ref _running))
         {
-            _source.Cancel();
+            case CancellationTokenSource source: _connection.Cancel(source, Method); break;
+            case ServedStream stream: stream.End(); break;
         }
-        catch (Exception exception)
+    }
+
+    /// <summary>Answers and ends the call.</summary>
+    /// <returns><see langword="false"/> when the call was already answered.</returns>
+    internal bool TryComplete(MessageBuffer answer)
+    {
+        if (TryAnswer())
         {
-            // From a callback of the service.
-            _connection.ReportFailure(Method, exception);
+            End(null, answer);
+            return true;
         }
+        answer.Release();
+        End(null, null);
+        return false;
     }
 
     private void Complete()
@@ -243,14 +299,9 @@ public sealed class JsonRpcCall
             answer.Release();
             Fail(new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The result of {Method.Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}"));
         }
-        else if (TryAnswer())
-        {
-            End(null, answer);
-        }
         else
         {
-            answer.Release();
-            End(null, null);
+            TryComplete(answer);
         }
     }
 

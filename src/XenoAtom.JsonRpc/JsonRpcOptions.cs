@@ -56,7 +56,7 @@ public sealed class JsonRpcOptions
     /// </summary>
     public int MaxQueuedBytes { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1024); field = value; } } = 1024 * 1024;
 
-    /// <summary>Gets how many calls can run at the same time in each direction. The default is 256. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>
+    /// <summary>Gets how many calls can run at the same time in each direction. The default is 256. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>. Waiting for the next value of a stream does not count.</summary>
     public int MaxCalls { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 256;
 
     /// <summary>Gets how many streams the other side can have open at the same time. The default is 64. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>

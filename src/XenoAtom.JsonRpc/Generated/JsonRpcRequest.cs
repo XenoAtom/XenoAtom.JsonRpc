@@ -73,5 +73,12 @@ public readonly ref struct JsonRpcRequest
     /// <typeparam name="T">The type of a value.</typeparam>
     /// <param name="type">Reads a value, from <see cref="JsonRpcTypes.ForAnswers"/>.</param>
     /// <returns>The stream.</returns>
-    public IAsyncEnumerable<T> Stream<T>(JsonTypeInfo<T> type) => throw new NotImplementedException();
+    public IAsyncEnumerable<T> Stream<T>(JsonTypeInfo<T> type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        var message = _writer.EndCall(_method);
+        var stream = new RemoteStream<T>(_provider, _method, message.ToArray(), type, _cancellationToken);
+        message.Release();
+        return stream;
+    }
 }
