@@ -1,0 +1,64 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text.Json;
+
+namespace XenoAtom.JsonRpc;
+
+/// <summary>
+/// The settings of a <see cref="JsonRpcConnection"/>. They cannot change once they are made, so several connections can share them.
+/// </summary>
+public sealed class JsonRpcOptions
+{
+    /// <summary>The settings that a connection uses when it gets none.</summary>
+    internal static JsonRpcOptions Default { get; } = new();
+
+    /// <summary>
+    /// Gets the context on which the methods of services start. Without one, they start where the transport received the message. A method that is called while the code already runs on this context starts at once.
+    /// </summary>
+    public SynchronizationContext? Context { get; init; }
+
+    /// <summary>Gets an object of the application for the connection, for example who the caller is. It is <see cref="JsonRpcConnection.State"/>.</summary>
+    public object? State { get; init; }
+
+    /// <summary>
+    /// Gets the method that decides whether the other side has a permission. It is asked before the parameters of the call are read, and only for a method with a <see cref="JsonRpcPermissionAttribute"/>.
+    /// It must answer fast, because no other message is read meanwhile. An exception refuses the call.
+    /// </summary>
+    /// <remarks>Without this method every call is allowed.</remarks>
+    public Func<JsonRpcAuthorization, bool>? Authorize { get; init; }
+
+    /// <summary>
+    /// Gets the method that is told about an unexpected exception of a service. The caller gets only <see cref="JsonRpcFailure.Reference"/>. An exception of this method is ignored.
+    /// </summary>
+    public Action<JsonRpcFailure>? OnFailure { get; init; }
+
+    /// <summary>Gets how long a call can take when its method has no <see cref="DeadlineAttribute"/>. The default is 10 seconds. <see cref="Timeout.InfiniteTimeSpan"/> means no deadline.</summary>
+    public TimeSpan Deadline { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, Timeout.InfiniteTimeSpan); field = value; } } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Gets the clock for the deadlines. A test can replace it.</summary>
+    public TimeProvider TimeProvider { get; init { ArgumentNullException.ThrowIfNull(value); field = value; } } = TimeProvider.System;
+
+    /// <summary>
+    /// Gets the largest size of a message in bytes. The default is 64 KiB. A call that would be larger fails with <see cref="JsonRpcErrorCodes.Exhausted"/>. A larger message from the other side ends the connection.
+    /// </summary>
+    public int MaxMessageBytes { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1024); field = value; } } = 64 * 1024;
+
+    /// <summary>
+    /// Gets how many bytes can wait to be sent. The default is 1 MiB. When more answers wait, no message is read until the other side has read enough of them. When more calls wait, a new call fails with <see cref="JsonRpcErrorCodes.Exhausted"/>.
+    /// </summary>
+    public int MaxQueuedBytes { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1024); field = value; } } = 1024 * 1024;
+
+    /// <summary>Gets how many calls can run at the same time in each direction. The default is 256. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>
+    public int MaxCalls { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 256;
+
+    /// <summary>Gets how many streams the other side can have open at the same time. The default is 64. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>
+    public int MaxStreams { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
+
+    /// <summary>Gets how many calls a <see cref="JsonRpcGroup"/> can have for one connection. The default is 64. The call that does not fit fails when it is made.</summary>
+    public int MaxGroupCalls { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
+
+    /// <summary>Gets how deep the objects and arrays of a message can be nested. The default is 32. A deeper message is an invalid request.</summary>
+    public int MaxDepth { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 8); field = value; } } = 32;
+}

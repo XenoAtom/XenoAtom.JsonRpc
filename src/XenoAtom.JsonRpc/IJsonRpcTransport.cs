@@ -1,0 +1,37 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+namespace XenoAtom.JsonRpc;
+
+/// <summary>
+/// Carries messages between the two sides of a connection. It keeps their order and their limits, and does not look into them.
+/// </summary>
+/// <remarks>
+/// A <see cref="JsonRpcConnection"/> owns its transport. It never calls <see cref="SendAsync"/> twice at the same time, and neither <see cref="ReceiveAsync"/>, but it can do both at once.
+/// <see cref="IAsyncDisposable.DisposeAsync"/> can come at any time and ends both.
+/// </remarks>
+public interface IJsonRpcTransport : IAsyncDisposable
+{
+    /// <summary>Gets how many attachments one message can carry. The default is 0: a call or an answer with an attachment fails before it is sent.</summary>
+    int MaxAttachments => 0;
+
+    /// <summary>
+    /// Sends a message.
+    /// </summary>
+    /// <param name="message">The message. It is valid until the returned task ends. The transport does not dispose its attachments: when they go to another process or to the other side of a pair, they are copied.</param>
+    /// <param name="cancellationToken">Cancelled when the connection ends.</param>
+    /// <returns>A task that ends when the message is on its way. An exception ends the connection.</returns>
+    ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Receives the next message. The connection continues where the returned task ends, so the transport decides which thread reads the messages.
+    /// </summary>
+    /// <param name="maxBytes">The largest JSON to accept, <see cref="JsonRpcOptions.MaxMessageBytes"/>. For a larger one the transport throws a <see cref="JsonRpcException"/> with <see cref="JsonRpcErrorCodes.Exhausted"/>, without reading it into memory.</param>
+    /// <param name="cancellationToken">Cancelled when the connection ends.</param>
+    /// <returns>
+    /// The message, or <see langword="null"/> when the other side has closed. The JSON is valid until the next call of this method, so a transport needs only one buffer.
+    /// The attachments belong to the connection, which disposes those that nobody took. An exception ends the connection.
+    /// </returns>
+    ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken);
+}

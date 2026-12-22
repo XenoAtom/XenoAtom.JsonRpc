@@ -1,0 +1,73 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.ComponentModel;
+using System.Text;
+using XenoAtom.JsonRpc.Generated;
+
+namespace XenoAtom.JsonRpc;
+
+/// <summary>
+/// A method of a contract.
+/// </summary>
+public sealed class JsonRpcMethodInfo
+{
+    private readonly string[] _parameters;
+
+    /// <summary>
+    /// For generated code.
+    /// </summary>
+    /// <param name="name">The full name on the wire.</param>
+    /// <param name="flags">What the attributes and the result of the method say.</param>
+    /// <param name="parameters">The names of the parameters on the wire, at most 32.</param>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public JsonRpcMethodInfo(string name, JsonRpcMethodFlags flags, params string[] parameters)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(parameters);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(parameters.Length, 32);
+        Name = name;
+        Flags = flags;
+        _parameters = parameters;
+        NameUtf8 = Encoding.UTF8.GetBytes(name);
+        ParametersUtf8 = Array.ConvertAll(parameters, Encoding.UTF8.GetBytes);
+    }
+
+    /// <summary>Gets the full name on the wire, for example <c>sample.clock/setTime</c>.</summary>
+    public string Name { get; }
+
+    /// <summary>Gets the names of the parameters on the wire, without the cancellation token.</summary>
+    public IReadOnlyList<string> Parameters => _parameters;
+
+    /// <summary>Gets the permission that a caller needs, for example <c>sample.clock/set</c>, or <see langword="null"/>.</summary>
+    public string? Permission { get; init; }
+
+    /// <summary>Gets the time of <see cref="DeadlineAttribute"/>, or <see langword="null"/> for the one of the connection.</summary>
+    public TimeSpan? Deadline { get; init; }
+
+    /// <summary>Gets how many attachments a call or an answer can carry.</summary>
+    public int MaxAttachments { get; init; }
+
+    /// <summary>Gets whether the method has a <see cref="OneWayAttribute"/>.</summary>
+    public bool IsOneWay => (Flags & JsonRpcMethodFlags.OneWay) != 0;
+
+    /// <summary>Gets whether the method has an <see cref="IdempotentAttribute"/>.</summary>
+    public bool IsIdempotent => (Flags & JsonRpcMethodFlags.Idempotent) != 0;
+
+    /// <summary>Gets whether the method returns an <see cref="IAsyncEnumerable{T}"/>.</summary>
+    public bool IsStream => (Flags & JsonRpcMethodFlags.Stream) != 0;
+
+    /// <summary>For generated code: gets the parameters that a call can leave out, the first one in the lowest bit.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public uint OptionalParameters { get; init; }
+
+    internal JsonRpcMethodFlags Flags { get; }
+
+    internal byte[] NameUtf8 { get; }
+
+    internal byte[][] ParametersUtf8 { get; }
+
+    /// <inheritdoc />
+    public override string ToString() => Name;
+}
