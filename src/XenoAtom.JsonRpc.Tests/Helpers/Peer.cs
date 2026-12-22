@@ -31,6 +31,7 @@ internal sealed class Peer
         var connection = new JsonRpcConnection(one, options);
         if (service is HandWritten.IHandWritten contract) connection.Serve(contract);
         if (service is ILarge large) connection.Serve(large);
+        if (service is IShapes shapes) connection.Serve(shapes);
         var peer = new Peer(two);
         if (isReading) peer.Read();
         if (isStarted) connection.Start();

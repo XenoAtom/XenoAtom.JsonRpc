@@ -159,9 +159,9 @@ public sealed class JsonRpcCall
         {
             Fail(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message, exception));
         }
-        catch (Exception exception) when (!_areParametersRead && exception is JsonException or FormatException or InvalidOperationException or OverflowException)
+        catch (Exception exception) when (!_areParametersRead && exception is JsonException or FormatException or InvalidOperationException or OverflowException or NotSupportedException)
         {
-            // The text of the exception can name types of the service, so it stays here.
+            // System.Text.Json throws NotSupportedException for an abstract type without "$type". The text of the exception can name types of the service, so it stays here.
             var name = _position > 0 ? $"The parameter '{Method.Parameters[_position - 1]}' has a wrong value" : "The parameters are not valid";
             Fail(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, name, exception));
         }
