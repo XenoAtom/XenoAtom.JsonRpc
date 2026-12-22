@@ -197,7 +197,7 @@ public sealed partial class JsonRpcConnection
         {
             long? last = null;
             var reason = parameters.IsEmpty ? null : ErrorReader.Read(parameters, mayHaveRun: false, out last);
-            EndByOtherSide(reason, last);
+            End(reason, reason, EndMode.Dispose, isOtherSide: true, last);
         }
         else if (!name.StartsWith("$/"u8))
         {
