@@ -26,6 +26,8 @@ public sealed class RobustnessTests
         """{"jsonrpc":"2.0","id":9,"method":"test.stream/watch"}""",
         """{"jsonrpc":"2.0","id":9,"method":"$/enumerator/next","params":{"token":1}}""",
         """{"jsonrpc":"2.0","method":"$/enumerator/abort","params":{"token":1}}""",
+        """[{"jsonrpc":"2.0","id":9,"method":"test.hand/add","params":[1,2]},{"jsonrpc":"2.0","method":"test.hand/log","params":["a"]},{"jsonrpc":"2.0","id":10,"method":"none"}]""",
+        """[{"jsonrpc":"2.0","id":2,"result":{"token":7,"values":[1]}},{"jsonrpc":"2.0","id":1,"error":{"code":5,"message":"a"}}]""",
         """{"jsonrpc":"2.0","method":"$/closed","params":{"code":-32010,"message":"Denied","data":{"permission":"a"},"last":17}}""",
     ];
 
@@ -96,9 +98,12 @@ public sealed class RobustnessTests
                 peer.Received.Clear();
                 await peer.SendAsync("""{"jsonrpc":"2.0","id":50,"method":"test.hand/add","params":[1,2]}""");
 
-                // The stream of the client can ask for its next value on another thread at this moment, which then also sends the answer.
-                Assert.IsTrue(SpinWait.SpinUntil(() => peer.Received.Any(IsAnswer), Expect.Limit), text);
-                Assert.AreEqual("""{"jsonrpc":"2.0","id":50,"result":3}""", peer.Received.Single(IsAnswer), text);
+                // The stream of the client can ask for its next value on another thread at this moment, which then also sends the answers to both messages.
+                const string last = """{"jsonrpc":"2.0","id":50,"result":3}""";
+                Assert.IsTrue(SpinWait.SpinUntil(() => peer.Received.Contains(last), Expect.Limit), text);
+                var late = peer.Received.Where(IsAnswer).ToArray();
+                Assert.AreEqual(last, late[^1], text);
+                Assert.IsLessThanOrEqualTo(2, answers.Length + late.Length, text);
             }
         }
         Assert.IsGreaterThan(1000, ended);
@@ -122,7 +127,10 @@ public sealed class RobustnessTests
                 var deep = string.Concat(Enumerable.Repeat(open, depth)) + "1" + string.Concat(Enumerable.Repeat(close, depth));
                 if (deep.Length > 60_000) continue;
                 await peer.SendAsync(message.Replace("DEEP", deep, StringComparison.Ordinal));
-                Assert.AreEqual($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":-32600,"message":"Invalid request"}}""", peer.Take());
+                var error = $$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":-32600,"message":"Invalid request"}}""";
+
+                // An array is a group, here with one part that is no call.
+                Assert.AreEqual(message == "DEEP" && open == "[" ? $"[{error}]" : error, peer.Take());
                 Assert.IsFalse(connection.Completion.IsCompleted);
             }
         }

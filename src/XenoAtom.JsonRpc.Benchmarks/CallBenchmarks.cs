@@ -36,14 +36,14 @@ public class CallBenchmarks
         FiveValuesContract.Write(writer.Json, 7, "living room", true, 21.5, s_time);
         var call = writer.EndCall(FiveValuesContract.Set).WithId(12345);
         var json = call.Memory.Span;
-        Envelope.TryRead(json, 32, out var envelope);
+        Envelope.TryRead(json, 32, isInGroup: false, out var envelope);
         var sum = ReadValues(json[envelope.Params]);
         var id = envelope.Id;
         call.Release();
 
         var answer = MessageWriter.WriteResult(id, sum, JsonRpcTypes.Int32, null);
         json = answer.Memory.Span;
-        Envelope.TryRead(json, 32, out envelope);
+        Envelope.TryRead(json, 32, isInGroup: false, out envelope);
         var result = JsonSerializer.Deserialize(json[envelope.Result], JsonRpcTypes.Int32);
         answer.Release();
         return result;

@@ -21,6 +21,9 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     /// <summary>The most bytes that <see cref="EndValues"/> adds.</summary>
     internal const int MaxValuesTail = 20;
 
+    /// <summary>The most bytes that <see cref="WriteGroup"/> adds to a message with attachments.</summary>
+    internal const int MaxAttachmentsMember = 25;
+
     [ThreadStatic]
     private static MessageWriter? t_cached;
 
@@ -150,6 +153,34 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         json.WriteEndObject();
         json.Flush();
         writer.Append("}"u8);
+        return writer.Detach();
+    }
+
+    /// <summary>Writes several messages as one array. A member <c>attachments</c> tells how many belong to each of them, because their positions begin at 0 in each one.</summary>
+    /// <param name="messages">The messages. Their buffers are only read.</param>
+    /// <param name="owner">The connection for answers, or <see langword="null"/> for calls. See <see cref="MessageAttachments"/>.</param>
+    internal static MessageBuffer WriteGroup(List<MessageBuffer> messages, JsonRpcConnection? owner)
+    {
+        var writer = Rent();
+        writer.Append("["u8);
+        for (var i = 0; i < messages.Count; i++)
+        {
+            if (i > 0) writer.Append(","u8);
+            var json = messages[i].Memory.Span;
+            if (messages[i].Attachments is not { } attachments)
+            {
+                writer.Append(json);
+                continue;
+            }
+
+            writer.Append(json[..^1]);
+            writer.Append(",\"attachments\":"u8);
+            writer.AppendNumber(attachments.Count);
+            writer.Append("}"u8);
+            writer._attachments ??= new MessageAttachments(owner);
+            foreach (var attachment in attachments.Items) writer._attachments.Add(attachment);
+        }
+        writer.Append("]"u8);
         return writer.Detach();
     }
 

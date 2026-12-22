@@ -51,31 +51,15 @@ public sealed partial class JsonRpcConnection
     /// </summary>
     internal AddResult TryAdd(PendingCall call)
     {
-        var isOneWay = call.Method.IsOneWay;
         OutgoingMessage message;
         bool isSender, isTimerNeeded;
         var maxAttachments = call.Message.Attachments is null ? 0 : GetMaxAttachments(call.Method);
         lock (_gate)
         {
             if (_hasEnded) return AddResult.Ended;
-            if (call.Message.Attachments is { } attachments && attachments.Count > maxAttachments) return AddResult.TooManyAttachments;
-            if (call.IsCounted && _openCallCount >= Options.MaxCalls) return AddResult.TooManyCalls;
-
-            var id = _lastId + 1;
-            message = new OutgoingMessage(call.Message.WithId(isOneWay ? null : id), call);
-            var length = message.Buffer.Length;
-            if (length > Options.MaxMessageBytes) return AddResult.TooLarge;
-
             isSender = _isStarted && !_isSending && !_isClosing;
-            if (!isSender && _queuedBytes > 0 && _queuedBytes + length > Options.MaxQueuedBytes) return AddResult.TooManyBytes;
-
-            _lastId = id;
-            call.Id = id;
-            call.Due = GetDue(call.Remaining ?? call.Method.Deadline ?? Options.Deadline);
-            call.IsSent = isSender;
-            Volatile.Write(ref call.Connection, this);
-            _pending.Add(id, call);
-            if (call.IsCounted) _openCallCount++;
+            var result = TryRegister(call, isSender, maxAttachments, out message);
+            if (result != AddResult.Added) return result;
 
             if (isSender) _isSending = true;
             else Enqueue(message);
@@ -83,14 +67,101 @@ public sealed partial class JsonRpcConnection
         }
 
         if (isTimerNeeded) SetTimer();
-        if (call.CanBeCancelled)
-        {
-            // The cancellation sets HasEnded and then reads the connection, here it is the other way round: one of both sees the other.
-            Interlocked.MemoryBarrier();
-            if (call.HasEnded) Abandon(call);
-        }
+        AbandonIfEnded(call);
         if (isSender) Send(message);
         return AddResult.Added;
+    }
+
+    /// <summary>
+    /// Adds the calls of a group and sends them in one message. One that does not fit fails, and the others are sent.
+    /// </summary>
+    internal void AddGroup(List<PendingCall> calls)
+    {
+        List<(PendingCall Call, AddResult Result)>? refused = null;
+        var parts = new List<OutgoingMessage>(calls.Count);
+        var maxAttachments = calls.ConvertAll(call => call.Message.Attachments is null ? 0 : GetMaxAttachments(call.Method));
+        OutgoingMessage message = default;
+        bool hasEnded, isSender = false, isTimerNeeded = false;
+        lock (_gate)
+        {
+            hasEnded = _hasEnded;
+            if (!hasEnded)
+            {
+                isSender = _isStarted && !_isSending && !_isClosing;
+                var due = long.MaxValue;
+                for (var i = 0; i < calls.Count; i++)
+                {
+                    var call = calls[i];
+                    if (call.HasEnded) continue;
+                    var result = TryRegister(call, isSender, maxAttachments[i], out var part);
+                    if (result == AddResult.Added)
+                    {
+                        parts.Add(part);
+                        due = Math.Min(due, call.Due);
+                    }
+                    else
+                    {
+                        (refused ??= []).Add((call, result));
+                    }
+                }
+
+                isSender &= parts.Count > 0;
+                if (parts.Count > 0)
+                {
+                    message = parts.Count == 1 ? parts[0] : new OutgoingMessage(default, Group: [.. parts]);
+                    if (isSender) _isSending = true;
+                    else Enqueue(message);
+                    isTimerNeeded = RequestTimer(due);
+                }
+            }
+        }
+
+        foreach (var call in calls)
+        {
+            if (hasEnded && !call.TryDrop()) call.SendAlone();
+        }
+        if (hasEnded) return;
+
+        if (isTimerNeeded) SetTimer();
+        foreach (var part in parts) AbandonIfEnded(part.Call!);
+        foreach (var (call, result) in refused ?? []) call.Refuse(result);
+        foreach (var call in calls)
+        {
+            if (call.Connection is null) call.TryDrop();
+        }
+        if (isSender) Send(message);
+    }
+
+    /// <summary>Gives a call its id and its deadline when no limit is reached. Under the lock.</summary>
+    private AddResult TryRegister(PendingCall call, bool isSender, int maxAttachments, out OutgoingMessage message)
+    {
+        message = default;
+        if (call.Message.Attachments is { } attachments && attachments.Count > maxAttachments) return AddResult.TooManyAttachments;
+        if (call.IsCounted && _openCallCount >= Options.MaxCalls) return AddResult.TooManyCalls;
+
+        var id = _lastId + 1;
+        message = new OutgoingMessage(call.Message.WithId(call.Method.IsOneWay ? null : id), call);
+        var length = message.Length;
+        if (length > Options.MaxMessageBytes) return AddResult.TooLarge;
+        if (!isSender && _queuedBytes > 0 && _queuedBytes + length > Options.MaxQueuedBytes) return AddResult.TooManyBytes;
+
+        _lastId = id;
+        call.Id = id;
+        call.Due = GetDue(call.Remaining ?? call.Method.Deadline ?? Options.Deadline);
+        call.IsSent = isSender;
+        Volatile.Write(ref call.Connection, this);
+        _pending.Add(id, call);
+        if (call.IsCounted) _openCallCount++;
+        return AddResult.Added;
+    }
+
+    private void AbandonIfEnded(PendingCall call)
+    {
+        if (!call.CanBeCancelled) return;
+
+        // The cancellation sets HasEnded and then reads the connection, here it is the other way round: one of both sees the other.
+        Interlocked.MemoryBarrier();
+        if (call.HasEnded) Abandon(call);
     }
 
     /// <summary>Forgets a call that was cancelled, and tells the other side.</summary>
@@ -155,7 +226,7 @@ public sealed partial class JsonRpcConnection
     private void Enqueue(in OutgoingMessage message)
     {
         _queue.Enqueue(message);
-        _queuedBytes += message.Buffer.Length;
+        _queuedBytes += message.Length;
     }
 
     private void SendQueue()
@@ -171,7 +242,7 @@ public sealed partial class JsonRpcConnection
             ValueTask sending;
             try
             {
-                sending = message.Buffer.Attachments is null ? _transport.SendAsync(new JsonRpcMessage(message.Buffer.Memory), _transportToken) : SendAttachments(message);
+                sending = message is { Group: null, Buffer.Attachments: null } ? _transport.SendAsync(new JsonRpcMessage(message.Buffer.Memory), _transportToken) : SendParts(ref message);
                 if (!sending.IsCompleted)
                 {
                     _ = WaitAndSendAsync(sending, message);
@@ -195,18 +266,30 @@ public sealed partial class JsonRpcConnection
         }
     }
 
-    private ValueTask SendAttachments(in OutgoingMessage message)
+    /// <summary>Sends a group, or a message with attachments.</summary>
+    private ValueTask SendParts(ref OutgoingMessage message)
     {
-        // A call that has just ended is not sent anymore.
-        var attachments = message.Buffer.Attachments!;
-        if (!attachments.TryHold(message.Call)) return default;
+        var parts = new List<MessageBuffer>();
         try
         {
-            return _transport.SendAsync(new JsonRpcMessage(message.Buffer.Memory, attachments.Items), _transportToken);
+            foreach (var part in message.Group ?? [message])
+            {
+                // A call that has just ended is not sent anymore, and its caller can dispose its attachments.
+                if (part.Buffer.Attachments is not { } attachments || attachments.TryHold(part.Call)) parts.Add(part.Buffer);
+            }
+            if (parts.Count == 0) return default;
+
+            var buffer = parts[0];
+            if (parts.Count > 1)
+            {
+                buffer = MessageWriter.WriteGroup(parts, owner: null);
+                message = message with { Buffer = buffer };
+            }
+            return _transport.SendAsync(new JsonRpcMessage(buffer.Memory, buffer.Attachments?.Items ?? []), _transportToken);
         }
         finally
         {
-            attachments.EndHold();
+            foreach (var part in parts) part.Attachments?.EndHold();
         }
     }
 
@@ -228,6 +311,13 @@ public sealed partial class JsonRpcConnection
 
     private void OnSent(in OutgoingMessage message)
     {
+        if (message.Group is not null)
+        {
+            if (message.Buffer.Array is not null) message.Buffer.Release();
+            foreach (var part in message.Group) OnSent(part);
+            return;
+        }
+
         if (message.Call is not { } call)
         {
             message.Buffer.Release();
@@ -251,11 +341,15 @@ public sealed partial class JsonRpcConnection
         lock (_gate)
         {
             _hasSendFailed = true;
-            if (exception is JsonRpcException { MayHaveRun: false } && message.Call is { } call && IsPending(call))
+            if (exception is JsonRpcException { MayHaveRun: false })
             {
-                // The call has certainly not run. It waits again, until the end takes it out of the queue.
-                call.IsSent = false;
-                Enqueue(message);
+                // The calls have certainly not run. They wait again, until the end takes them out of the queue.
+                foreach (var part in message.Group ?? [message])
+                {
+                    if (part.Call is not { } call || !IsPending(call)) continue;
+                    call.IsSent = false;
+                    Enqueue(part);
+                }
             }
         }
         End(CreateTransportFailure(exception), null, EndMode.ReadRest);
@@ -276,14 +370,16 @@ public sealed partial class JsonRpcConnection
             {
                 while (!isFound && _queue.TryDequeue(out message))
                 {
-                    _queuedBytes -= message.Buffer.Length;
-                    isFound = true;
-                    if (message.Call is { } call)
+                    _queuedBytes -= message.Length;
+                    if (message.Group is null)
                     {
-                        // A call that has ended meanwhile does not leave.
-                        isFound = IsPending(call) && !call.HasEnded;
-                        if (isFound) call.IsSent = true;
-                        else call.OnMessageSent(message.Buffer);
+                        isFound = TryLeave(message);
+                    }
+                    else
+                    {
+                        var parts = Array.FindAll(message.Group, TryLeave);
+                        isFound = parts.Length > 0;
+                        if (isFound) message = parts.Length == 1 ? parts[0] : new OutgoingMessage(default, Group: parts);
                     }
                 }
             }
@@ -306,6 +402,19 @@ public sealed partial class JsonRpcConnection
         pause?.TrySetResult();
         if (isLast) DisposeTransport();
         return isFound;
+    }
+
+    /// <summary>Marks a message as sent, before the transport gets it. A call that has ended meanwhile does not leave. Under the lock.</summary>
+    private bool TryLeave(OutgoingMessage message)
+    {
+        if (message.Call is not { } call) return true;
+        if (IsPending(call) && !call.HasEnded)
+        {
+            call.IsSent = true;
+            return true;
+        }
+        call.OnMessageSent(message.Buffer);
+        return false;
     }
 
     /// <summary>Ends the calls of this side, or moves them to another connection.</summary>
@@ -337,16 +446,14 @@ public sealed partial class JsonRpcConnection
             for (var i = _queue.Count; i > 0; i--)
             {
                 var message = _queue.Dequeue();
-                if (areOneWayKept && message.Call is not { Method.IsOneWay: false })
+                _queuedBytes -= message.Length;
+                foreach (var part in message.Group ?? [message])
                 {
-                    _queue.Enqueue(message);
-                    continue;
+                    // A call that goes on keeps its buffer.
+                    if (areOneWayKept && part.Call is not { Method.IsOneWay: false }) Enqueue(part);
+                    else if (part.Call is null) (answers ??= []).Add(part.Buffer);
+                    else part.Call.TryDrop();
                 }
-
-                // A call that goes on keeps its buffer.
-                _queuedBytes -= message.Buffer.Length;
-                if (message.Call is null) (answers ??= []).Add(message.Buffer);
-                else if (message.Call.HasEnded) message.Call.OnMessageSent(message.Buffer);
             }
         }
 
@@ -498,5 +605,9 @@ public sealed partial class JsonRpcConnection
     /// <summary>A message that waits for the transport.</summary>
     /// <param name="Buffer">The complete message.</param>
     /// <param name="Call">The call, or <see langword="null"/> for an answer or a control message.</param>
-    private readonly record struct OutgoingMessage(MessageBuffer Buffer, PendingCall? Call = null);
+    /// <param name="Group">The calls of a group, or <see langword="null"/>. Their common buffer is only written when they are sent, because some can end before.</param>
+    private readonly record struct OutgoingMessage(MessageBuffer Buffer, PendingCall? Call = null, OutgoingMessage[]? Group = null)
+    {
+        internal int Length => Group is null ? Buffer.Length : Group.Sum(static part => part.Length + 1) + 1;
+    }
 }

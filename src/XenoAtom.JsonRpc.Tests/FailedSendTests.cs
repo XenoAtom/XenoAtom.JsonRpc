@@ -75,11 +75,13 @@ public sealed class FailedSendTests
     public async Task TheReasonWinsWhenItIsReadWhileTheSendFails()
     {
         // The read loop gets $/closed on another thread, at about the moment when the send of the first call fails.
+        // The time stands still: on a busy computer, reading can take longer than the second after which the connection gives up.
+        var options = new JsonRpcOptions { TimeProvider = new ManualTime() };
         var results = new Dictionary<string, int>();
         for (var i = 0; i < 20_000; i++)
         {
             var transport = new TestTransport(_ => throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "EPIPE"));
-            var connection = new JsonRpcConnection(transport);
+            var connection = new JsonRpcConnection(transport, options);
             connection.Start();
             var client = connection.GetClient<IHandWritten>();
             transport.Deliver(Refusal);

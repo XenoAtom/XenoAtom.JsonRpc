@@ -62,13 +62,14 @@ public sealed partial class JsonRpcConnection
                 var attachments = message.Attachments.Count > 0 ? new ReceivedAttachments(this, message.Attachments) : null;
                 try
                 {
-                    var isJson = Envelope.TryRead(message.Json.Span, Options.MaxDepth, out var envelope);
+                    var isJson = Envelope.TryRead(message.Json.Span, Options.MaxDepth, isInGroup: false, out var envelope);
                     var method = isJson ? FindMethod(message.Json.Span, envelope) : null;
-                    if (method is not null && _contextSwitch is { IsNeeded: true }) await _contextSwitch;
+                    if (_contextSwitch is { IsNeeded: true } && (method is not null || (envelope.IsGroup && HasCall(message.Json.Span)))) await _contextSwitch;
 
                     if (!isJson) EndAfterParseError();
-                    else if (attachments is null && JsonRpcAttachments.Received is null) Process(message.Json.Span, envelope, method, 0);
-                    else ProcessWithAttachments(message.Json.Span, envelope, method, attachments);
+                    else if (envelope.IsGroup) ProcessGroup(message.Json.Span, attachments);
+                    else if (attachments is null && JsonRpcAttachments.Received is null && OpenGroup.Current is null) Process(message.Json.Span, envelope, method, 0, null);
+                    else ProcessIsolated(message.Json.Span, envelope, method, attachments, null);
                 }
                 finally
                 {
@@ -106,21 +107,87 @@ public sealed partial class JsonRpcConnection
     private static ReadOnlySpan<byte> GetMethodName(ReadOnlySpan<byte> json, in Envelope envelope)
         => envelope.EscapedMethod is null ? json[envelope.Method] : System.Text.Encoding.UTF8.GetBytes(envelope.EscapedMethod);
 
-    /// <summary>Reads a message with attachments, or one without them inside of one with them: the memory transport delivers an answer while it is sent.</summary>
-    private void ProcessWithAttachments(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method, ReceivedAttachments? attachments)
+    /// <summary>
+    /// Reads a message with attachments, or on a thread that reads another one with attachments or has an open group. The memory transport delivers a message while it is sent, and both belong to the sender.
+    /// </summary>
+    private void ProcessIsolated(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method, ReceivedAttachments? attachments, GroupAnswer? group)
     {
-        var previous = JsonRpcAttachments.SetReceived(attachments);
+        var previousAttachments = JsonRpcAttachments.SetReceived(attachments);
+        var previousGroup = OpenGroup.Set(null);
         try
         {
-            Process(json, envelope, method, attachments?.Count ?? 0);
+            Process(json, envelope, method, attachments?.Count ?? 0, group);
         }
         finally
         {
-            JsonRpcAttachments.SetReceived(previous);
+            OpenGroup.Set(previousGroup);
+            JsonRpcAttachments.SetReceived(previousAttachments);
         }
     }
 
-    private void Process(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method, int attachmentCount)
+    /// <summary>Gets whether a group is not only answers. These are read anywhere, because the context can wait for them.</summary>
+    private bool HasCall(ReadOnlySpan<byte> json)
+    {
+        var reader = ErrorReader.CreateReader(json);
+        reader.Read();
+        while (reader.Read() && reader.TokenType != System.Text.Json.JsonTokenType.EndArray)
+        {
+            var start = (int)reader.TokenStartIndex;
+            reader.Skip();
+            var part = json[start..(int)reader.BytesConsumed];
+            Envelope.TryRead(part, Options.MaxDepth, isInGroup: true, out var envelope);
+            if (FindMethod(part, envelope) is not null) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Starts the calls of a group in their order. Their answers are sent together.</summary>
+    private void ProcessGroup(ReadOnlySpan<byte> json, ReceivedAttachments? attachments)
+    {
+        var group = new GroupAnswer(this);
+        var reader = ErrorReader.CreateReader(json);
+        reader.Read();
+        int count = 0, callCount = 0, attachmentStart = 0;
+        while (reader.Read() && reader.TokenType != System.Text.Json.JsonTokenType.EndArray)
+        {
+            count++;
+            var start = (int)reader.TokenStartIndex;
+            reader.Skip();
+            var part = json[start..(int)reader.BytesConsumed];
+            Envelope.TryRead(part, Options.MaxDepth, isInGroup: true, out var envelope);
+
+            ReceivedAttachments? own = null;
+            var areAttachmentsMissing = envelope.AttachmentCount > (attachments?.Count ?? 0) - attachmentStart;
+            if (envelope.AttachmentCount > 0 && !areAttachmentsMissing)
+            {
+                own = attachments!.Split(attachmentStart, envelope.AttachmentCount);
+                attachmentStart += envelope.AttachmentCount;
+            }
+
+            try
+            {
+                if (!envelope.IsAnswer && ++callCount > Options.MaxGroupCalls) RefuseCall(envelope, group);
+                else if (areAttachmentsMissing && !envelope.IsAnswer) PostError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "Invalid request"), group, isExpected: false);
+                else ProcessIsolated(part, envelope, FindMethod(part, envelope), own, group);
+            }
+            finally
+            {
+                own?.DisposeRest();
+            }
+        }
+
+        if (count == 0) Post(WriteError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "Invalid request")));
+        group.Skip();
+    }
+
+    /// <summary>Refuses a call because its group has too many. What is no call gets no answer here: it could be a very long list.</summary>
+    private void RefuseCall(in Envelope envelope, GroupAnswer group)
+    {
+        if (envelope is { IsValidCall: true, HasId: true }) PostError(envelope.Id, new JsonRpcException(JsonRpcErrorCodes.Exhausted, "Too many calls in a group"), group, isExpected: false);
+        else if (envelope.IsValidCall) ReportFailure(null, new JsonRpcException(JsonRpcErrorCodes.Exhausted, "The other side sent too many calls in a group."));
+    }
+
+    private void Process(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method, int attachmentCount, GroupAnswer? group)
     {
         if (envelope.IsAnswer)
         {
@@ -128,16 +195,16 @@ public sealed partial class JsonRpcConnection
         }
         else if (method is not null)
         {
-            ProcessCall(json, envelope, method, attachmentCount);
+            ProcessCall(json, envelope, method, attachmentCount, group);
         }
         else if (!envelope.IsValidCall || envelope.IsTooDeep)
         {
             // The id only counts when the rest of the call is valid, and it is only too deep.
-            Post(WriteError(envelope is { IsValidCall: true, HasId: true } ? envelope.Id : null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "Invalid request")));
+            PostError(envelope is { IsValidCall: true, HasId: true } ? envelope.Id : null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "Invalid request"), group, isExpected: false);
         }
         else if (envelope.HasId)
         {
-            Post(WriteError(envelope.Id, new JsonRpcException(JsonRpcErrorCodes.MethodNotFound, "Method not found")));
+            PostError(envelope.Id, new JsonRpcException(JsonRpcErrorCodes.MethodNotFound, "Method not found"), group, isExpected: false);
         }
         else
         {
@@ -185,23 +252,24 @@ public sealed partial class JsonRpcConnection
         }
     }
 
-    private void ProcessCall(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod served, int attachmentCount)
+    private void ProcessCall(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod served, int attachmentCount, GroupAnswer? group)
     {
         var method = served.Method;
-        var call = new JsonRpcCall(this, method, envelope.HasId, envelope.Id);
+        var call = new JsonRpcCall(this, method, envelope.HasId, envelope.Id, group);
         var result = TryStart(call);
         switch (result)
         {
             case StartResult.Started:
+                if (call.HasId) group?.Expect();
                 break;
             case StartResult.Ended:
                 return;
             case StartResult.IdInUse:
-                Post(WriteError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "The id is in use")));
+                PostError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "The id is in use"), group, isExpected: false);
                 return;
             case StartResult.TooManyCalls or StartResult.TooManyStreams:
                 var exception = new JsonRpcException(JsonRpcErrorCodes.Exhausted, result == StartResult.TooManyStreams ? "Too many streams" : "Too many calls");
-                if (call.HasId) Post(WriteError(call.Id, exception));
+                if (call.HasId) PostError(call.Id, exception, group, isExpected: false);
                 else ReportFailure(method, exception);
                 return;
             default:
@@ -300,8 +368,26 @@ public sealed partial class JsonRpcConnection
         }
     }
 
+    /// <summary>Sends an error, or adds it to the answers of a group.</summary>
+    /// <param name="id">The id of the call, or <see langword="null"/>.</param>
+    /// <param name="error">The error.</param>
+    /// <param name="group">The group of the call, or <see langword="null"/>.</param>
+    /// <param name="isExpected">Whether the group waits for this answer, because the call was started.</param>
+    internal void PostError(in RequestId? id, JsonRpcException error, GroupAnswer? group, bool isExpected = true)
+    {
+        var answer = WriteError(id, error);
+        if (group is null)
+        {
+            Post(answer);
+            return;
+        }
+
+        if (!isExpected) group.Expect();
+        group.Add(answer, id: null);
+    }
+
     /// <summary>Forgets a call whose method has ended, and sends its answer.</summary>
-    internal void EndServiceCall(JsonRpcCall call, MessageBuffer? answer)
+    internal void EndServiceCall(JsonRpcCall call, MessageBuffer? answer, bool isError)
     {
         bool isSender = false, isDropped = false, isLast;
         lock (_gate)
@@ -320,7 +406,7 @@ public sealed partial class JsonRpcConnection
             if (call.Next is not null) call.Next.Previous = call.Previous;
             if (_serviceCallCount == 0 && _serviceCalls.Capacity > MaxIdleCapacity * 2) _serviceCalls.TrimExcess();
 
-            if (answer is { } buffer)
+            if (answer is { } buffer && call.Group is null)
             {
                 isDropped = _hasEnded;
                 if (!isDropped) isSender = AddMessage(buffer);
@@ -330,6 +416,11 @@ public sealed partial class JsonRpcConnection
 
         if (isDropped) answer.GetValueOrDefault().Release();
         else if (isSender) Send(new OutgoingMessage(answer.GetValueOrDefault()));
+        else if (call.Group is not null && answer is { } part && !call.Group.Add(part, isError ? null : call.Id))
+        {
+            // The other side does not learn of the stream, or lost these values.
+            call.Stream?.End();
+        }
         if (isLast) CompleteWhenDone();
     }
 
@@ -346,6 +437,20 @@ public sealed partial class JsonRpcConnection
 
         foreach (var call in calls ?? []) call.CancelToken();
         foreach (var stream in streams ?? []) stream.End();
+    }
+
+    /// <summary>Sends the answers of the groups that are not complete, before the connection closes.</summary>
+    private void FlushGroups()
+    {
+        HashSet<GroupAnswer>? groups = null;
+        lock (_gate)
+        {
+            for (var call = _firstServiceCall; call is not null; call = call.Next)
+            {
+                if (call.Group is not null) (groups ??= []).Add(call.Group);
+            }
+        }
+        foreach (var group in groups ?? []) group.Flush();
     }
 
     /// <summary>Gets a task to wait for when too many answers wait for the other side.</summary>
@@ -396,8 +501,11 @@ public sealed partial class JsonRpcConnection
     /// <returns><see langword="null"/> when the method has none.</returns>
     internal MessageAttachments? CreateAttachments(JsonRpcMethodInfo method) => method.MaxAttachments > 0 ? new MessageAttachments(this) : null;
 
-    /// <summary>Gets how many attachments an answer can have.</summary>
+    /// <summary>Gets how many attachments a call or an answer can have.</summary>
     internal int GetMaxAttachments(JsonRpcMethodInfo method) => Math.Min(method.MaxAttachments, _transport.MaxAttachments);
+
+    /// <summary>Gets how many attachments a message can have.</summary>
+    internal int TransportMaxAttachments => _transport.MaxAttachments;
 
     /// <summary>
     /// Moves the read loop to <see cref="JsonRpcOptions.Context"/>. It is awaited itself, because a task does not continue directly when its thread has a <see cref="SynchronizationContext"/>.
