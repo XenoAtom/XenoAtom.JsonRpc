@@ -4,6 +4,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using XenoAtom.JsonRpc.Generated;
 
@@ -138,8 +139,9 @@ internal sealed class HandWrittenContract : JsonRpcContractInfo<IHandWritten>
 
     private static class Json
     {
-        private static readonly JsonSerializerOptions s_requests = JsonRpcTypes.ForRequests(HandWrittenJson.Default);
-        private static readonly JsonSerializerOptions s_answers = JsonRpcTypes.ForAnswers(HandWrittenJson.Default);
+        private static readonly JsonConverter<StateKind> s_converter1 = JsonRpcTypes.Enum<StateKind>();
+        private static readonly JsonSerializerOptions s_requests = JsonRpcTypes.ForRequests(HandWrittenJson.Default, s_converter1);
+        private static readonly JsonSerializerOptions s_answers = JsonRpcTypes.ForAnswers(HandWrittenJson.Default, s_converter1);
 
         internal static readonly JsonTypeInfo<StateKind> StateKindParameter = JsonRpcTypes.Get<StateKind>(s_requests);
         internal static readonly JsonTypeInfo<Query> QueryParameter = JsonRpcTypes.Get<Query>(s_requests);

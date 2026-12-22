@@ -161,6 +161,10 @@ public sealed class TypeTests
     [DataRow("public sealed class Request { public string Name { get; set; } = \"\"; [JsonPropertyName(\"name\")] public string {|JRPC006:Other|} { get; set; } = \"\"; }", "'name'")]
     [DataRow("public sealed class Request { public string URL { get; set; } = \"\"; public string {|JRPC006:Url|} { get; set; } = \"\"; }", "'url'")]
     [DataRow("public sealed class Request { public Kind Id { get; set; } } public enum Kind { One, [JsonStringEnumMemberName(\"One\")] {|JRPC006:Two|} }", "'One'")]
+    [DataRow("public sealed class Request { public Kind Id { get; set; } } public enum Kind { [JsonStringEnumMemberName(\"a, b\")] {|JRPC005:One|} }", "'a, b'")]
+    [DataRow("public sealed class Request { public Kind Id { get; set; } } public enum Kind { [JsonStringEnumMemberName(\" a\")] {|JRPC005:One|} }", "white space")]
+    [DataRow("public sealed class Request { public Kind Id { get; set; } } [Flags] public enum Kind { [JsonStringEnumMemberName(\"\")] {|JRPC005:One|} }", "empty")]
+    [DataRow("public sealed record Request(Kind {|JRPC005:Id|} = (Kind)2); public enum Kind { Zero, One }", "default value of 'Id'")]
     public void MembersThatAreNotAllowed(string types, string expected)
     {
         Assert.Contains(expected, ExpectError(types));

@@ -353,8 +353,9 @@ file sealed class HandWrittenContract : global::XenoAtom.JsonRpc.JsonRpcContract
 
     private static class Json
     {
-        private static readonly global::System.Text.Json.JsonSerializerOptions s_requests = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.ForRequests(global::XenoAtom.JsonRpc.Tests.HandWritten.HandWrittenJson.Default);
-        private static readonly global::System.Text.Json.JsonSerializerOptions s_answers = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.ForAnswers(global::XenoAtom.JsonRpc.Tests.HandWritten.HandWrittenJson.Default);
+        private static readonly global::System.Text.Json.Serialization.JsonConverter<global::XenoAtom.JsonRpc.Tests.HandWritten.StateKind> s_converter1 = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.Enum<global::XenoAtom.JsonRpc.Tests.HandWritten.StateKind>();
+        private static readonly global::System.Text.Json.JsonSerializerOptions s_requests = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.ForRequests(global::XenoAtom.JsonRpc.Tests.HandWritten.HandWrittenJson.Default, s_converter1);
+        private static readonly global::System.Text.Json.JsonSerializerOptions s_answers = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.ForAnswers(global::XenoAtom.JsonRpc.Tests.HandWritten.HandWrittenJson.Default, s_converter1);
         internal static readonly global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<global::XenoAtom.JsonRpc.Tests.HandWritten.State> AnswerState = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.Get<global::XenoAtom.JsonRpc.Tests.HandWritten.State>(s_answers);
         internal static readonly global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<global::XenoAtom.JsonRpc.Tests.HandWritten.StateKind> RequestStateKind = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.Get<global::XenoAtom.JsonRpc.Tests.HandWritten.StateKind>(s_requests);
         internal static readonly global::System.Text.Json.Serialization.Metadata.JsonTypeInfo<global::XenoAtom.JsonRpc.Tests.HandWritten.Query> RequestQuery = global::XenoAtom.JsonRpc.Generated.JsonRpcTypes.Get<global::XenoAtom.JsonRpc.Tests.HandWritten.Query>(s_requests);

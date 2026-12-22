@@ -97,26 +97,26 @@ internal static class Literals
     }
 
     /// <summary>
-    /// Gets the value of an enum as <c>JsonStringEnumConverter</c> writes it: its name, the names of its flags, or the number when it has none.
+    /// Gets the value of an enum as the library writes it: its name, the names of its flags, or the number 0 for no flag at all. Null when the enum does not have the value.
     /// </summary>
-    private static string GetEnumJson(INamedTypeSymbol type, object value)
+    private static string? GetEnumJson(INamedTypeSymbol type, object value)
     {
         if (FindField(type, value) is { } field) return ToJson(Attributes.GetEnumJsonName(field));
+        if (!type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System", "FlagsAttribute"))) return null;
         var rest = ToBits(value);
+        if (rest == 0) return "0";
+
+        // Those with the highest value first, because they can combine others
         var names = new List<string>();
-        if (rest != 0 && type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System", "FlagsAttribute")))
+        foreach (var flag in type.GetMembers().OfType<IFieldSymbol>().Where(static field => field.HasConstantValue).OrderByDescending(static field => ToBits(field.ConstantValue!)))
         {
-            // Those with the highest value first, because they can combine others
-            foreach (var flag in type.GetMembers().OfType<IFieldSymbol>().Where(static field => field.HasConstantValue).OrderByDescending(static field => ToBits(field.ConstantValue!)))
-            {
-                var bits = ToBits(flag.ConstantValue!);
-                if ((bits & rest) == 0 || (bits & ~ToBits(value)) != 0) continue;
-                rest &= ~bits;
-                names.Insert(0, Attributes.GetEnumJsonName(flag));
-            }
+            var bits = ToBits(flag.ConstantValue!);
+            if ((bits & rest) == 0 || (bits & ~ToBits(value)) != 0) continue;
+            rest &= ~bits;
+            names.Insert(0, Attributes.GetEnumJsonName(flag));
         }
 
-        return names.Count > 0 && rest == 0 ? ToJson(string.Join(", ", names)) : Convert.ToString(value, CultureInfo.InvariantCulture)!;
+        return rest == 0 ? ToJson(string.Join(", ", names)) : null;
     }
 
     /// <summary>

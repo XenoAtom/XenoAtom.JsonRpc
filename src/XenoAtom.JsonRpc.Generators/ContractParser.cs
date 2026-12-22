@@ -200,7 +200,9 @@ internal sealed class ContractParser
                 continue;
             }
 
-            result.Add(new ParameterModel(parameter.Name, type, parameter.HasExplicitDefaultValue ? Literals.GetDefault(parameter, type) : null, documentation.GetParameter(parameter.Name)));
+            var defaultValue = parameter.HasExplicitDefaultValue ? Literals.GetDefault(parameter, type) : null;
+            if (type.Shape == TypeShape.Enum && defaultValue is { Json: null }) Report(parameter, "the enum does not have its default value, so JSON has no text for it");
+            result.Add(new ParameterModel(parameter.Name, type, defaultValue, documentation.GetParameter(parameter.Name)));
         }
 
         return result;

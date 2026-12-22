@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using XenoAtom.JsonRpc.Generated;
 
 namespace XenoAtom.JsonRpc.Generators.Tests;
 
@@ -102,6 +103,15 @@ public sealed partial class OpenRpcTests
         """;
 
     private static readonly Lazy<JsonElement> s_everything = new(static () => Parse(Describe(Types, Contract).Json));
+
+    /// <summary>The types, without the generated code, which registers the contract with the library.</summary>
+    private static readonly Lazy<Assembly> s_types = new(static () =>
+    {
+        using var stream = new MemoryStream();
+        var result = GeneratorHost.Compile(Types).Emit(stream);
+        Assert.IsTrue(result.Success, string.Join("\n", result.Diagnostics));
+        return Assembly.Load(stream.ToArray());
+    });
 
     /// <summary>Gets the description of the only contract of a project that compiles.</summary>
     internal static ContractDescription Describe(params string[] sources)
@@ -317,11 +327,7 @@ public sealed partial class OpenRpcTests
     [DataRow("NoZero", "0", "1", "3")]
     public void SchemasAcceptWhatIsWritten(string type, params string[] values)
     {
-        // Without the generated code, which registers the contract with the library
-        using var stream = new MemoryStream();
-        var result = GeneratorHost.Compile(Types).Emit(stream);
-        Assert.IsTrue(result.Success, string.Join("\n", result.Diagnostics));
-        var clrType = Assembly.Load(stream.ToArray()).GetType(type, throwOnError: true)!;
+        var clrType = s_types.Value.GetType(type, throwOnError: true)!;
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, Converters = { new JsonStringEnumConverter() } };
         var validator = new SchemaValidator(s_everything.Value);
         foreach (var value in values)
@@ -329,6 +335,41 @@ public sealed partial class OpenRpcTests
             var json = JsonSerializer.SerializeToElement(JsonSerializer.Deserialize(value, clrType, options), clrType, options);
             CollectionAssert.AreEqual(Array.Empty<string>(), validator.Validate(Schema(type), json), json.GetRawText());
         }
+    }
+
+    /// <summary>The library reads exactly what the schemas accept, apart from the case of a name.</summary>
+    [TestMethod]
+    [DataRow("Kind")]
+    [DataRow("Access")]
+    [DataRow("NoZero")]
+    public void EnumsAreReadAsTheirSchemaSays(string type)
+    {
+        var clrType = s_types.Value.GetType(type, throwOnError: true)!;
+        var options = new JsonSerializerOptions { Converters = { (JsonConverter)typeof(JsonRpcTypes).GetMethod(nameof(JsonRpcTypes.Enum))!.MakeGenericMethod(clrType).Invoke(null, null)! } };
+        var validator = new SchemaValidator(s_everything.Value);
+        string[] names = [.. Schema(type).TryGetProperty("enum", out var values) ? values.EnumerateArray().Select(static name => name.GetString()!) : Schema(type).GetProperty("x-flags").EnumerateArray().Select(static name => name.GetString()!)];
+        string[] texts = ["0", "1", "2", "7", "8", "-1", "", " ", ",", "One", "Two", "None", "A", "axb", .. names, .. names.Select(static name => name + " "), .. names.Select(static name => " " + name),
+            .. from separator in new[] { ", ", ",", ",  ", " , ", ",\u00A0", " ", "|" } from one in names from two in names.Append("").Append("8") select one + separator + two, string.Join(", ", names)];
+        var count = 0;
+        foreach (var json in texts.Select(static text => JsonSerializer.Serialize(text)).Concat(["0", "1", "3", "8", "-1", "1.5", "true", "null", "{}", "[]"]))
+        {
+            var isValid = validator.Validate(Schema(type), Parse(json)).Count == 0;
+            if (isValid) count++;
+            string? error = null;
+            try
+            {
+                var value = JsonSerializer.Deserialize(json, clrType, options);
+
+                // What is read can be written, and is valid again
+                Assert.IsEmpty(validator.Validate(Schema(type), JsonSerializer.SerializeToElement(value, clrType, options)));
+            }
+            catch (JsonException exception)
+            {
+                error = exception.Message;
+            }
+            Assert.AreEqual(isValid, error is null, $"{json}: {error}");
+        }
+        Assert.IsGreaterThanOrEqualTo(names.Length, count);
     }
 
     [TestMethod]
