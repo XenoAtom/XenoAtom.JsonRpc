@@ -30,8 +30,7 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
 
     protected JsonRpcConnection Connection { get; } = connection;
 
-    /// <summary>Gets whether an <c>await</c> comes back to the context of the services. Without one, it goes on wherever it is.</summary>
-    protected bool IsOnContext => Connection.Options.Context is not null;
+    protected bool IsOnContext => Connection.IsOnContext;
 
     /// <summary>Answers the call that opened the stream, with the values that are there at once.</summary>
     internal void Start(JsonRpcCall call) => Answer(call, isFirst: true);
