@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Threading.Tasks.Sources;
+
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
@@ -12,15 +14,25 @@ namespace XenoAtom.JsonRpc;
 /// </remarks>
 public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
 {
-    private JsonRpcMemoryTransport()
+    private readonly Direction _outgoing;
+    private readonly Direction _incoming;
+
+    private JsonRpcMemoryTransport(Direction outgoing, Direction incoming)
     {
+        _outgoing = outgoing;
+        _incoming = incoming;
     }
 
     /// <summary>
     /// Creates two transports. What one sends, the other one receives. They carry no attachments.
     /// </summary>
     /// <returns>The two sides.</returns>
-    public static (IJsonRpcTransport One, IJsonRpcTransport Two) CreatePair() => throw new NotImplementedException();
+    public static (IJsonRpcTransport One, IJsonRpcTransport Two) CreatePair()
+    {
+        var first = new Direction();
+        var second = new Direction();
+        return (new JsonRpcMemoryTransport(first, second), new JsonRpcMemoryTransport(second, first));
+    }
 
     /// <summary>
     /// Creates two transports that carry attachments.
@@ -31,14 +43,179 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
     public static (IJsonRpcTransport One, IJsonRpcTransport Two) CreatePair(int maxAttachments, Func<IDisposable, IDisposable> copyAttachment) => throw new NotImplementedException();
 
     /// <inheritdoc />
-    public int MaxAttachments => throw new NotImplementedException();
+    public int MaxAttachments => 0;
 
     /// <inheritdoc />
-    public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) => throw new NotImplementedException();
+    /// <remarks>A message to a side that has closed is lost, as with a socket. The end then comes from <see cref="ReceiveAsync"/>.</remarks>
+    public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
+        => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled(cancellationToken) : _outgoing.SendAsync(message);
 
     /// <inheritdoc />
-    public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken) => throw new NotImplementedException();
+    /// <remarks>Only <see cref="DisposeAsync"/> of one of the sides ends a receive that waits, and not the token.</remarks>
+    public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken)
+        => cancellationToken.IsCancellationRequested ? ValueTask.FromCanceled<JsonRpcMessage?>(cancellationToken) : _incoming.ReceiveAsync(maxBytes);
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync() => throw new NotImplementedException();
+    public ValueTask DisposeAsync()
+    {
+        _outgoing.Close(isSender: true);
+        _incoming.Close(isSender: false);
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// The messages from one side to the other. The sender waits until the receiver asks for the next message, because the message lives in the buffer of the sender until then.
+    /// </summary>
+    private sealed class Direction : IValueTaskSource<JsonRpcMessage?>, IValueTaskSource
+    {
+        private readonly Lock _gate = new();
+
+        // The receiver goes on inside of SendAsync. The sender does not go on inside of ReceiveAsync, where the receiver has not finished yet.
+        private ManualResetValueTaskSourceCore<JsonRpcMessage?> _receive;
+        private ManualResetValueTaskSourceCore<bool> _send = new() { RunContinuationsAsynchronously = true };
+        private State _state;
+        private bool _isReceiverWaiting;
+        private bool _isSenderWaiting;
+        private bool _isClosed;
+        private bool _isSenderDisposed;
+        private int _maxBytes;
+        private JsonRpcMessage _message;
+
+        private enum State
+        {
+            /// <summary>There is no message.</summary>
+            Empty,
+
+            /// <summary>The sender has a message, and the receiver is still busy.</summary>
+            Offered,
+
+            /// <summary>The receiver reads the message.</summary>
+            Taken,
+        }
+
+        internal ValueTask SendAsync(JsonRpcMessage message)
+        {
+            var isReceived = false;
+            var isTooLarge = false;
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_isSenderDisposed, typeof(JsonRpcMemoryTransport));
+                if (_isClosed) return ValueTask.CompletedTask;
+                if (_state != State.Empty) throw new InvalidOperationException("The previous message is still being sent.");
+                if (_isReceiverWaiting)
+                {
+                    _isReceiverWaiting = false;
+                    isReceived = true;
+                    isTooLarge = message.Json.Length > _maxBytes;
+                    if (!isTooLarge) _state = State.Taken;
+                }
+                else
+                {
+                    _state = State.Offered;
+                    _message = message;
+                }
+            }
+
+            if (isTooLarge) _receive.SetException(CreateTooLarge());
+            else if (isReceived) _receive.SetResult(message);
+
+            lock (_gate)
+            {
+                if (_state == State.Empty) return ValueTask.CompletedTask;
+
+                // The receiver can still read the message, so the sender must not use its buffer again.
+                if (_isClosed) return ValueTask.FromException(CreateClosed());
+                _send.Reset();
+                _isSenderWaiting = true;
+                return new ValueTask(this, _send.Version);
+            }
+        }
+
+        internal ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes)
+        {
+            var isSent = false;
+            ValueTask<JsonRpcMessage?> result;
+            lock (_gate)
+            {
+                if (_isReceiverWaiting) throw new InvalidOperationException("The previous message is still being received.");
+                if (_state == State.Taken)
+                {
+                    _state = State.Empty;
+                    isSent = _isSenderWaiting;
+                    _isSenderWaiting = false;
+                }
+
+                if (_isClosed)
+                {
+                    result = default;
+                }
+                else if (_state == State.Offered)
+                {
+                    var message = _message;
+                    _message = default;
+                    if (message.Json.Length > maxBytes)
+                    {
+                        _state = State.Empty;
+                        isSent = _isSenderWaiting;
+                        _isSenderWaiting = false;
+                        result = ValueTask.FromException<JsonRpcMessage?>(CreateTooLarge());
+                    }
+                    else
+                    {
+                        _state = State.Taken;
+                        result = new ValueTask<JsonRpcMessage?>(message);
+                    }
+                }
+                else
+                {
+                    _receive.Reset();
+                    _maxBytes = maxBytes;
+                    _isReceiverWaiting = true;
+                    result = new ValueTask<JsonRpcMessage?>(this, _receive.Version);
+                }
+            }
+
+            if (isSent) _send.SetResult(true);
+            return result;
+        }
+
+        internal void Close(bool isSender)
+        {
+            bool isReceiverWaiting, isSenderWaiting, isTaken;
+            lock (_gate)
+            {
+                _isSenderDisposed |= isSender;
+                if (_isClosed) return;
+                _isClosed = true;
+                isReceiverWaiting = _isReceiverWaiting;
+                _isReceiverWaiting = false;
+                isSenderWaiting = _isSenderWaiting;
+                _isSenderWaiting = false;
+                isTaken = _state == State.Taken;
+                if (!isTaken) _state = State.Empty;
+                _message = default;
+            }
+
+            if (isReceiverWaiting) _receive.SetResult(null);
+            if (!isSenderWaiting) return;
+            if (isTaken) _send.SetException(CreateClosed());
+            else _send.SetResult(true);
+        }
+
+        JsonRpcMessage? IValueTaskSource<JsonRpcMessage?>.GetResult(short token) => _receive.GetResult(token);
+
+        ValueTaskSourceStatus IValueTaskSource<JsonRpcMessage?>.GetStatus(short token) => _receive.GetStatus(token);
+
+        void IValueTaskSource<JsonRpcMessage?>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => _receive.OnCompleted(continuation, state, token, flags);
+
+        void IValueTaskSource.GetResult(short token) => _send.GetResult(token);
+
+        ValueTaskSourceStatus IValueTaskSource.GetStatus(short token) => _send.GetStatus(token);
+
+        void IValueTaskSource.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => _send.OnCompleted(continuation, state, token, flags);
+
+        private static JsonRpcException CreateTooLarge() => new(JsonRpcErrorCodes.Exhausted, "The message is too large");
+
+        private static Exception CreateClosed() => new IOException("The other side has closed while it read the message.");
+    }
 }

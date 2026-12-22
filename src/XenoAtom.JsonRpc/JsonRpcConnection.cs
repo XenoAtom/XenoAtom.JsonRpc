@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Security.Cryptography;
+
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
@@ -11,8 +13,34 @@ namespace XenoAtom.JsonRpc;
 /// <para>A connection has no thread of its own. Messages are read where the transport receives them, or on <see cref="JsonRpcOptions.Context"/>. Calls can be made from any thread.</para>
 /// <para>The calls of the other side start in the order in which they arrive, and can overlap at an <c>await</c>. Each call ends exactly once: with its result, an error, its cancellation, its deadline or the end of the connection.</para>
 /// </remarks>
-public sealed class JsonRpcConnection : IJsonRpcConnectionProvider, IAsyncDisposable
+public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsyncDisposable
 {
+    /// <summary>How long the end of a connection waits for the other side to read what still has to be sent.</summary>
+    private static readonly TimeSpan s_closeTimeout = TimeSpan.FromSeconds(1);
+
+    private static readonly AsyncLocal<JsonRpcConnection?> s_current = new();
+
+    // It protects all fields that can change. It is never held during a call of the transport, a service, a converter, a timer or other code of the user:
+    // with the memory transport a whole call, its method and its answer happen inside of one SendAsync.
+    private readonly Lock _gate = new();
+    private readonly IJsonRpcTransport _transport;
+
+    private readonly CancellationTokenSource _closedSource = new();
+    private readonly CancellationTokenSource _transportSource = new();
+    private readonly CancellationToken _transportToken;
+    private readonly TaskCompletionSource _transportClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // The end has two parts. From _isClosing on nothing new starts, and calls of this side only wait. Then the token Closed is cancelled.
+    // Only after that _hasEnded is set and the calls are ended, so a provider that listens to Closed returns another connection for all of them.
+    private bool _isStarted;
+    private bool _isClosing;
+    private bool _hasEnded;
+    private bool _isTransportDisposed;
+    private JsonRpcException? _failure;
+    private JsonRpcException? _endReason;
+    private bool _isReasonOfOtherSide;
+
     /// <summary>
     /// Creates a connection. It reads nothing before <see cref="Start"/>.
     /// </summary>
@@ -20,20 +48,45 @@ public sealed class JsonRpcConnection : IJsonRpcConnectionProvider, IAsyncDispos
     /// <param name="options">The settings, or <see langword="null"/> for the default ones.</param>
     public JsonRpcConnection(IJsonRpcTransport transport, JsonRpcOptions? options = null)
     {
-        throw new NotImplementedException();
+        ArgumentNullException.ThrowIfNull(transport);
+        _transport = transport;
+        _transportToken = _transportSource.Token;
+        Options = options ?? JsonRpcOptions.Default;
+        _methodsByUtf8 = _methods.GetAlternateLookup<ReadOnlySpan<byte>>();
+        _contextSwitch = Options.Context is { } context ? new ContextSwitch(this, context) : null;
     }
 
     /// <summary>Gets the connection of the caller, in a method of a service and in what it awaits. Elsewhere it is <see langword="null"/>.</summary>
-    public static JsonRpcConnection? Current => throw new NotImplementedException();
+    public static JsonRpcConnection? Current => s_current.Value;
 
     /// <summary>Gets <see cref="JsonRpcOptions.State"/>.</summary>
-    public object? State => throw new NotImplementedException();
+    public object? State => Options.State;
+
+    /// <summary>
+    /// Gets a token that is cancelled as soon as the connection takes no more calls: because of <see cref="CloseAsync"/>, because the other side has closed, or because of a failure.
+    /// </summary>
+    /// <remarks>
+    /// It is cancelled before the first open call fails or goes to another connection. So a <see cref="IJsonRpcConnectionProvider"/> that listens to it returns a new connection to the code that goes on.
+    /// A callback of the token must not wait. Its exceptions are ignored.
+    /// </remarks>
+    public CancellationToken Closed => _closedSource.Token;
 
     /// <summary>
     /// Gets a task that ends when the connection has ended and none of its service methods runs anymore.
     /// It fails with a <see cref="JsonRpcException"/> when there is a reason: the one that the other side sent, a message that is not allowed, or an exception of the transport.
     /// </summary>
-    public Task Completion => throw new NotImplementedException();
+    public Task Completion => _completion.Task;
+
+    internal JsonRpcOptions Options { get; }
+
+    /// <summary>Gets why the connection has ended, for the exceptions of its calls.</summary>
+    internal JsonRpcException? EndReason
+    {
+        get
+        {
+            lock (_gate) return _endReason;
+        }
+    }
 
     /// <summary>
     /// Offers a contract to the other side. The connection does not dispose the service.
@@ -41,7 +94,21 @@ public sealed class JsonRpcConnection : IJsonRpcConnectionProvider, IAsyncDispos
     /// <typeparam name="T">The interface with the <see cref="JsonRpcContractAttribute"/>.</typeparam>
     /// <param name="service">The object that does the work. Several connections can share it.</param>
     /// <exception cref="InvalidOperationException">The connection has started, it already serves this contract, or the interface has no generated code.</exception>
-    public void Serve<T>(T service) where T : class => throw new NotImplementedException();
+    public void Serve<T>(T service) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        var contract = JsonRpcContract<T>.Info;
+        var methods = contract.Methods;
+        lock (_gate)
+        {
+            if (_isStarted || _isClosing) throw new InvalidOperationException("A contract can only be served before the connection starts.");
+            foreach (var method in methods)
+            {
+                if (_methods.ContainsKey(method.NameUtf8)) throw new InvalidOperationException($"The connection already serves the method {method.Name}.");
+            }
+            for (var i = 0; i < methods.Count; i++) _methods.Add(methods[i].NameUtf8, new ServedMethod<T>(contract, i, service));
+        }
+    }
 
     /// <summary>
     /// Gets a client for a contract of the other side. Its calls go through this connection.
@@ -50,22 +117,46 @@ public sealed class JsonRpcConnection : IJsonRpcConnectionProvider, IAsyncDispos
     /// <returns>The client. The library does not check that the other side serves the contract: a call fails with <see cref="JsonRpcErrorCodes.MethodNotFound"/> when it does not.</returns>
     /// <remarks><see cref="JsonRpcContractInfo{T}.CreateClient"/> creates a client that can change its connection.</remarks>
     /// <exception cref="InvalidOperationException">The interface has no generated code.</exception>
-    public T GetClient<T>() where T : class => throw new NotImplementedException();
+    public T GetClient<T>() where T : class => JsonRpcContract<T>.Info.CreateClient(this);
 
     /// <summary>
     /// Starts to read messages. Calls that were made before are sent now.
     /// </summary>
     /// <exception cref="InvalidOperationException">The connection has already started or ended.</exception>
-    public void Start() => throw new NotImplementedException();
+    public void Start()
+    {
+        bool isSender;
+        lock (_gate)
+        {
+            if (_isStarted) throw new InvalidOperationException("The connection has already started.");
+            if (_isClosing) throw new InvalidOperationException("The connection has already ended.");
+            _isStarted = true;
+
+            // The calls that wait are sent before those that come now.
+            isSender = _queue.Count > 0;
+            _isSending = isSender;
+        }
+
+        _ = ReadAsync();
+        if (isSender) SendQueue();
+    }
 
     /// <summary>
-    /// Ends the connection. Open calls fail with <see cref="JsonRpcErrorCodes.Unavailable"/>, and the methods of services that still run are cancelled.
+    /// Ends the connection. The methods of services that still run are cancelled. An open call that may have run fails with <see cref="JsonRpcErrorCodes.Unavailable"/>, and one that has certainly not run goes to the next connection of its provider.
     /// </summary>
-    /// <param name="reason">What to tell the other side, or <see langword="null"/>. Its <see cref="Completion"/> fails with this reason.</param>
+    /// <param name="reason">What to tell the other side, or <see langword="null"/>. Its <see cref="Completion"/> fails with this reason, and its open calls too, unless the code is <see cref="JsonRpcErrorCodes.Unavailable"/>.</param>
     /// <returns>
     /// A task that ends when the transport is closed. It does not wait for the methods of services, so such a method can close its own connection: use <see cref="Completion"/> to wait for them. Closing twice does nothing.
     /// </returns>
-    public ValueTask CloseAsync(JsonRpcException? reason = null) => throw new NotImplementedException();
+    /// <remarks>
+    /// Answers and one-way calls that wait are sent first, for at most one second when the other side does not read them.
+    /// It also works on a connection that was never started, for example to refuse the other side.
+    /// </remarks>
+    public ValueTask CloseAsync(JsonRpcException? reason = null)
+    {
+        End(null, reason, isTransportUsable: true);
+        return new ValueTask(_transportClosed.Task);
+    }
 
     /// <summary>
     /// Ends the connection as <see cref="CloseAsync"/> does without a reason.
@@ -74,4 +165,184 @@ public sealed class JsonRpcConnection : IJsonRpcConnectionProvider, IAsyncDispos
     public ValueTask DisposeAsync() => CloseAsync();
 
     JsonRpcConnection IJsonRpcConnectionProvider.GetConnection() => this;
+
+    /// <summary>Tells the application about an exception that the caller does not get.</summary>
+    /// <returns>The random reference of the failure.</returns>
+    internal string ReportFailure(JsonRpcMethodInfo? method, Exception exception)
+    {
+        var reference = RandomNumberGenerator.GetHexString(16, lowercase: true);
+        try
+        {
+            Options.OnFailure?.Invoke(new JsonRpcFailure(this, method, reference, exception));
+        }
+        catch (Exception)
+        {
+            // There is nobody else to tell.
+        }
+        return reference;
+    }
+
+    /// <summary>
+    /// Ends the connection. Only the first call decides why.
+    /// </summary>
+    /// <param name="failure">What <see cref="Completion"/> fails with, or <see langword="null"/>.</param>
+    /// <param name="reason">The reason: of this side, which is sent, or of the other side.</param>
+    /// <param name="isTransportUsable">Whether the other side can still be told. Otherwise the transport is disposed at once.</param>
+    /// <param name="isReasonOfOtherSide">Whether the other side gave the reason.</param>
+    /// <param name="last">The last call of this side that the other side has started, or <see langword="null"/> when it did not tell.</param>
+    private void End(JsonRpcException? failure, JsonRpcException? reason, bool isTransportUsable, bool isReasonOfOtherSide = false, long? last = null)
+    {
+        bool isFirst;
+        lock (_gate)
+        {
+            isFirst = !_isClosing;
+            if (isFirst)
+            {
+                _isClosing = true;
+                _failure = failure;
+                _endReason = reason ?? failure;
+                _isReasonOfOtherSide = isReasonOfOtherSide;
+            }
+        }
+
+        if (!isFirst)
+        {
+            if (!isTransportUsable) DisposeTransport();
+            return;
+        }
+
+        try
+        {
+            _closedSource.Cancel();
+        }
+        catch (AggregateException)
+        {
+            // From callbacks of the user.
+        }
+
+        TaskCompletionSource? pause;
+        lock (_gate)
+        {
+            _hasEnded = true;
+            pause = _pause;
+            _pause = null;
+        }
+        pause?.TrySetResult();
+        _contextSwitch?.Resume();
+
+        EndCalls(areOneWayKept: isTransportUsable, last);
+        if (isTransportUsable) SendClosed(reason);
+        else DisposeTransport();
+        CancelServiceCalls();
+    }
+
+    /// <summary>Sends <c>$/closed</c> after what still waits. The transport is disposed after it.</summary>
+    private void SendClosed(JsonRpcException? reason)
+    {
+        // _lastStarted does not change anymore.
+        var closed = MessageWriter.WriteClosed(reason, _lastStarted);
+        if (closed.Length > Options.MaxMessageBytes)
+        {
+            closed.Release();
+            closed = MessageWriter.WriteClosed(new JsonRpcException(reason!.Code, ""), _lastStarted);
+        }
+
+        bool isDisposed, isSender = false, isTimerNeeded = false;
+        lock (_gate)
+        {
+            isDisposed = _isTransportDisposed;
+            if (!isDisposed)
+            {
+                _isSendingClosed = true;
+                Enqueue(new OutgoingMessage(closed));
+                _closeDue = GetDue(s_closeTimeout);
+                isTimerNeeded = RequestTimer(_closeDue);
+                isSender = !_isSending;
+                _isSending = true;
+            }
+        }
+
+        if (isDisposed)
+        {
+            // Another thread found meanwhile that the transport has ended.
+            closed.Release();
+            EndCalls(areOneWayKept: false, null);
+            return;
+        }
+
+        if (isTimerNeeded) SetTimer();
+        if (isSender) SendQueue();
+    }
+
+    private void DisposeTransport()
+    {
+        bool hasEnded;
+        lock (_gate)
+        {
+            if (_isTransportDisposed) return;
+            _isTransportDisposed = true;
+            hasEnded = _hasEnded;
+        }
+
+        // One-way calls that could not be sent. Before _hasEnded, the thread that ends the connection does this.
+        if (hasEnded) EndCalls(areOneWayKept: false, null);
+        _ = DisposeTransportAsync();
+    }
+
+    private async Task DisposeTransportAsync()
+    {
+        JsonRpcException? failure = null;
+        try
+        {
+            await _transportSource.CancelAsync().ConfigureAwait(false);
+        }
+        catch (AggregateException)
+        {
+            // From callbacks of the transport, which is disposed now.
+        }
+
+        try
+        {
+            await _transport.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            failure = CreateTransportFailure(exception);
+        }
+
+        ITimer? timer;
+        lock (_gate)
+        {
+            _failure ??= failure;
+            _isTransportClosed = true;
+            timer = _timer;
+        }
+        timer?.Dispose();
+        _transportClosed.TrySetResult();
+        CompleteWhenDone();
+    }
+
+    /// <summary>Ends <see cref="Completion"/> when the transport is closed and no method of a service runs.</summary>
+    private void CompleteWhenDone()
+    {
+        JsonRpcException? failure;
+        lock (_gate)
+        {
+            if (!_isTransportClosed || _serviceCallCount > 0) return;
+            failure = _failure;
+        }
+
+        if (failure is null)
+        {
+            _completion.TrySetResult();
+        }
+        else if (_completion.TrySetException(failure))
+        {
+            // Not everybody looks at it, and this is no error of the program.
+            _ = _completion.Task.Exception;
+        }
+    }
+
+    private static JsonRpcException CreateTransportFailure(Exception exception)
+        => exception as JsonRpcException ?? new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The transport failed.", exception) { IsFromClient = true };
 }

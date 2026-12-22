@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -12,14 +13,39 @@ namespace XenoAtom.JsonRpc.Generated;
 /// </summary>
 public readonly ref struct JsonRpcRequest
 {
+    private readonly IJsonRpcConnectionProvider _provider;
+    private readonly JsonRpcMethodInfo _method;
+    private readonly MessageWriter _writer;
+    private readonly CancellationToken _cancellationToken;
+
+    internal JsonRpcRequest(IJsonRpcConnectionProvider provider, JsonRpcMethodInfo method, CancellationToken cancellationToken)
+    {
+        _provider = provider;
+        _method = method;
+        _cancellationToken = cancellationToken;
+        _writer = MessageWriter.BeginCall(method);
+    }
+
     /// <summary>Gets the writer, inside of the object with the parameters.</summary>
-    public Utf8JsonWriter Json => throw new NotImplementedException();
+    public Utf8JsonWriter Json => _writer.Json;
 
     /// <summary>
     /// Sends a call without a result, or adds it to the open group. For a one-way method the task ends when the message is sent, otherwise with the answer.
     /// </summary>
     /// <returns>The task of the call.</returns>
-    public Task SendAsync() => throw new NotImplementedException();
+    public Task SendAsync()
+    {
+        var message = _writer.EndCall(_method, Activity.Current);
+        if (_cancellationToken.IsCancellationRequested)
+        {
+            message.Release();
+            return Task.FromCanceled(_cancellationToken);
+        }
+
+        var call = new PendingVoidCall(_provider, _method, message, _cancellationToken);
+        call.Start();
+        return call.Task;
+    }
 
     /// <summary>
     /// Sends a call with a result, or adds it to the open group.
@@ -27,7 +53,20 @@ public readonly ref struct JsonRpcRequest
     /// <typeparam name="T">The type of the result.</typeparam>
     /// <param name="type">Reads the result, from <see cref="JsonRpcTypes.ForAnswers"/>.</param>
     /// <returns>The task of the call.</returns>
-    public Task<T> SendAsync<T>(JsonTypeInfo<T> type) => throw new NotImplementedException();
+    public Task<T> SendAsync<T>(JsonTypeInfo<T> type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        var message = _writer.EndCall(_method, Activity.Current);
+        if (_cancellationToken.IsCancellationRequested)
+        {
+            message.Release();
+            return Task.FromCanceled<T>(_cancellationToken);
+        }
+
+        var call = new PendingCall<T>(_provider, _method, message, type, _cancellationToken);
+        call.Start();
+        return call.Task;
+    }
 
     /// <summary>
     /// Keeps the call for a stream. Each enumeration sends it once, when its first value is asked for.

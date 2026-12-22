@@ -27,5 +27,9 @@ public abstract class JsonRpcClient
     /// <param name="method">The method.</param>
     /// <param name="cancellationToken">The token of the caller.</param>
     /// <returns>The request. When a call is not possible, for example because a limit is reached, the task of the request fails and not this method.</returns>
-    protected JsonRpcRequest Begin(JsonRpcMethodInfo method, CancellationToken cancellationToken) => throw new NotImplementedException();
+    protected JsonRpcRequest Begin(JsonRpcMethodInfo method, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        return new JsonRpcRequest(Provider, method, cancellationToken);
+    }
 }
