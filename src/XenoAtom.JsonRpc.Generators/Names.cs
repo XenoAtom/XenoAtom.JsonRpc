@@ -39,11 +39,11 @@ internal static class Names
     }
 
     /// <summary>
-    /// Checks the name of a contract, of a method inside of it or of a permission.
+    /// Checks the name of a contract, of a method inside of it or of a permission. The first one is also the name of a file.
     /// </summary>
     public static bool IsWireName(string? name) =>
-        name is { Length: > 0 and <= 128 } && name[0] is not ('.' or '-' or ':') &&
-        name.All(static c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' or '.' or ':');
+        name is { Length: > 0 and <= 128 } && name[0] is not ('.' or '-') &&
+        name.All(static c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' or '.');
 
     /// <summary>
     /// Gets a C# identifier for a name, with <c>@</c> when it is a keyword.

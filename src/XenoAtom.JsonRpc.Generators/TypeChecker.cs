@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace XenoAtom.JsonRpc.Generators;
 
@@ -22,6 +24,9 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     private const int IgnoreWhenReading = 5;
 
     private static readonly SymbolDisplayFormat s_code = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>Whether the generator of <c>System.Text.Json</c> sets each init property, also when its member is missing.</summary>
+    private readonly bool _losesInitialValues = compilation.GetTypeByMetadataName("System.Text.Json.JsonSerializer")?.ContainingAssembly.Identity.Version.Major < 11;
 
     private readonly AttachmentTable _attachments = AttachmentTable.Get(compilation);
     private readonly Dictionary<string, TypeDefinition> _definitions = new(StringComparer.Ordinal);
@@ -85,6 +90,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         if (type.TypeKind == TypeKind.Error) return Fail("it does not exist, or another source generator writes it, and a generator cannot see the types of another one");
         if (type.SpecialType is SpecialType.System_Object or SpecialType.System_IntPtr or SpecialType.System_UIntPtr || type.IsRefLikeType || type is not INamedTypeSymbol named)
             return Fail("object, dynamic, pointers, native integers, ref structs and type parameters have no fixed JSON");
+        if (IsUnion(named)) return Fail("a union is not possible, use an abstract record with a [JsonDerivedType] for each type that it can be");
         if (named.TypeKind == TypeKind.Enum)
         {
             if (_known.Add(named)) AddEnum(named);
@@ -140,6 +146,11 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         while (current is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: false }) current = current.ContainingNamespace;
         return current is { IsGlobalNamespace: false, Name: "System" };
     }
+
+    /// <summary>Gets whether a type is a union of C# 15, or one written by hand. The compiler gives it both, and a property <c>Value</c> that nobody wrote.</summary>
+    private static bool IsUnion(INamedTypeSymbol type) =>
+        type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System.Runtime.CompilerServices", "UnionAttribute")) ||
+        type.AllInterfaces.Any(static item => Attributes.Is(item, "System.Runtime.CompilerServices", "IUnion"));
 
     private static TypeShape? GetSimpleShape(ITypeSymbol type) => type.SpecialType switch
     {
@@ -200,6 +211,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         var values = new List<EnumValueModel>();
         foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(static field => field.HasConstantValue))
         {
+            CheckJsonAttributes(field, type, type);
             var name = Attributes.GetEnumJsonName(field);
             if (!names.Add(name)) diagnostics.Report(Diagnostics.DuplicateJsonName, field, type.ToDisplayString(), name);
             values.Add(new EnumValueModel(field.Name, name, GetSummary(field)));
@@ -213,13 +225,16 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             Shape = TypeShape.Enum,
             Documentation = GetSummary(type),
             Values = values.ToEquatableArray(),
+            HasZero = type.GetMembers().OfType<IFieldSymbol>().Any(static field => field.HasConstantValue && Literals.ToBits(field.ConstantValue!) == 0),
             IsFlags = type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System", "FlagsAttribute")),
         };
     }
 
     private void AddObject(INamedTypeSymbol type, bool hasDerivedTypes)
     {
-        CheckJsonAttributes(type, type, type);
+        // The properties of its base classes are part of it
+        for (var current = type; current is not null; current = current.BaseType) CheckJsonAttributes(current, current.WithNullableAnnotation(NullableAnnotation.NotAnnotated), current);
+        foreach (var item in type.InstanceConstructors) CheckJsonAttributes(item, type, type);
         var documentation = Documentation.Of(type, cancellationToken);
         var isAbstract = type.IsAbstract || type.TypeKind == TypeKind.Interface;
         string? discriminator = null;
@@ -293,7 +308,6 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         }
 
         CheckJsonAttributes(property, property.Type, property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : property.Type);
-        if (Attributes.HasJson(property, "JsonExtensionDataAttribute")) Report(property, property.Type, "[JsonExtensionData] accepts members that the contract does not know");
         var hasRequired = property.IsRequired && !(constructor?.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System.Diagnostics.CodeAnalysis", "SetsRequiredMembersAttribute")) ?? false);
         var isRequired = hasRequired || Attributes.HasJson(property, "JsonRequiredAttribute") || parameter is { HasExplicitDefaultValue: false };
         var condition = GetIgnoreCondition(property);
@@ -304,6 +318,8 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         if (property.GetMethod?.DeclaredAccessibility != Accessibility.Public) Report(property, property.Type, $"the property '{property.Name}' needs a public getter, or a [JsonIgnore]");
         if (constructor is not null && parameter is null && property.SetMethod?.DeclaredAccessibility != Accessibility.Public)
             Report(property, property.Type, $"the property '{property.Name}' has no public setter and is not a parameter of the constructor, so its value gets lost: add one of them, or a [JsonIgnore]");
+        if (_losesInitialValues && constructor is not null && parameter is null && !isRequired && property.SetMethod is { IsInitOnly: true } && HasInitialValue(property))
+            Report(property, property.Type, $"System.Text.Json before .NET 11 ignores the initial value of the init property '{property.Name}' when the member is missing: use set, or a constructor parameter with a default value");
         if (Check(property.Type, property) is not { } type) return null;
         return new PropertyModel
         {
@@ -314,24 +330,54 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         };
     }
 
-    /// <summary>Reports attributes that change the JSON of a value to something that the description of the contract does not say.</summary>
-    /// <param name="symbol">What has the attributes.</param>
+    /// <summary>Gets whether a property has an initial value in the source. One of a compiled assembly does not show it.</summary>
+    private bool HasInitialValue(IPropertySymbol property)
+    {
+        foreach (var reference in property.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax(cancellationToken) is not PropertyDeclarationSyntax { Initializer.Value: var value }) continue;
+
+            // "= null!" and "= default!" only calm the compiler: a missing member gives the same value
+            while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression) value = suppression.Operand;
+            return value.Kind() is not (SyntaxKind.NullLiteralExpression or SyntaxKind.DefaultLiteralExpression);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Reports each attribute of <c>System.Text.Json</c> that is not known here, because it can change the JSON to something that the description of the contract does not say.
+    /// So an attribute that a later version of .NET adds is an error, and does not change a contract unnoticed.
+    /// </summary>
+    /// <param name="symbol">What has the attributes: a type, a property, a constructor or a value of an enum.</param>
     /// <param name="type">The type for the message.</param>
     /// <param name="valueType">The type of the value: an enum can have a converter that writes it as text.</param>
     private void CheckJsonAttributes(ISymbol symbol, ITypeSymbol type, ITypeSymbol valueType)
     {
         foreach (var attribute in symbol.GetAttributes())
         {
-            if (Attributes.Is(attribute.AttributeClass, JsonSerialization, "JsonNumberHandlingAttribute"))
-            {
-                Report(symbol, type, "[JsonNumberHandling] is not possible, numbers are always numbers");
-            }
-            else if (Attributes.IsOrDerivesFrom(attribute.AttributeClass, JsonSerialization, "JsonConverterAttribute"))
-            {
+            if (Attributes.IsOrDerivesFromJson(attribute.AttributeClass) && !IsKnown(attribute, symbol, valueType))
+                Report(symbol, type, $"[{attribute.AttributeClass!.Name.Replace("Attribute", "")}] changes the JSON in a way that the description of the contract does not say");
+        }
+    }
+
+    /// <summary>Gets whether the checks and the models handle an attribute. One that derives from it can do anything, whatever its arguments are.</summary>
+    private static bool IsKnown(AttributeData attribute, ISymbol symbol, ITypeSymbol valueType)
+    {
+        if (!Attributes.Is(attribute.AttributeClass, JsonSerialization, attribute.AttributeClass!.MetadataName)) return false;
+        switch (attribute.AttributeClass.MetadataName)
+        {
+            case "JsonPropertyNameAttribute" or "JsonRequiredAttribute" or "JsonIncludeAttribute" or "JsonPropertyOrderAttribute" or "JsonConstructorAttribute" or "JsonDerivedTypeAttribute" or "JsonStringEnumMemberNameAttribute":
+                return true;
+            case "JsonIgnoreAttribute":
+                return symbol is IPropertySymbol;
+            case "JsonPolymorphicAttribute":
+                return attribute.NamedArguments.All(static argument => argument.Key == "TypeDiscriminatorPropertyName");
+            case "JsonConverterAttribute":
                 var converter = (Attributes.GetArgument(attribute, 0) as INamedTypeSymbol)?.OriginalDefinition;
-                var isText = Attributes.Is(converter, JsonSerialization, "JsonStringEnumConverter") || Attributes.Is(converter, JsonSerialization, "JsonStringEnumConverter`1");
-                if (valueType.TypeKind != TypeKind.Enum || !isText) Report(symbol, type, "[JsonConverter] is only possible with a JsonStringEnumConverter for an enum, because the description of the contract cannot tell what another one writes");
-            }
+                return valueType.TypeKind == TypeKind.Enum && (Attributes.Is(converter, JsonSerialization, "JsonStringEnumConverter") || Attributes.Is(converter, JsonSerialization, "JsonStringEnumConverter`1"));
+            default:
+                return false;
         }
     }
 

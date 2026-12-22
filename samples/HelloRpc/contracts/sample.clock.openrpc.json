@@ -1,0 +1,82 @@
+{
+  "openrpc": "1.4.0",
+  "info": {
+    "title": "sample.clock",
+    "version": "1.0",
+    "description": "A clock that can be read and set."
+  },
+  "methods": [
+    {
+      "name": "sample.clock/getState",
+      "description": "Gets the time of the clock.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClockState"
+        }
+      }
+    },
+    {
+      "name": "sample.clock/setTime",
+      "description": "Sets the clock.",
+      "paramStructure": "either",
+      "params": [
+        {
+          "name": "time",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        }
+      },
+      "x-permission": {
+        "name": "sample.clock/set"
+      }
+    },
+    {
+      "name": "sample.clock/watchState",
+      "description": "Gets the time of the clock, then each change of it.",
+      "paramStructure": "either",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClockState"
+        }
+      },
+      "x-stream": true
+    }
+  ],
+  "components": {
+    "schemas": {
+      "ClockState": {
+        "description": "The time of a clock.",
+        "type": "object",
+        "properties": {
+          "now": {
+            "description": "The time.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "isSynchronized": {
+            "description": "Whether somebody has set the clock.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "now",
+          "isSynchronized"
+        ]
+      }
+    }
+  }
+}

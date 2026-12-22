@@ -152,6 +152,9 @@ public sealed class TypeTests
     [DataRow("public sealed class Request { [JsonConverter(typeof(JsonNumberEnumConverter<Kind>))] public Kind {|JRPC005:Id|} { get; set; } } public enum Kind { One }", "[JsonConverter]")]
     [DataRow("public sealed class Request { public Kind Id { get; set; } } [JsonConverter(typeof(JsonNumberEnumConverter<Kind>))] public enum {|JRPC005:Kind|} { One }", "[JsonConverter]")]
     [DataRow("public sealed class Request { [JsonNumberHandling(JsonNumberHandling.WriteAsString)] public int {|JRPC005:Id|} { get; set; } }", "[JsonNumberHandling]")]
+    [DataRow("public sealed class Request { public Kind Id { get; set; } } [TextEnum] public enum {|JRPC005:Kind|} { One } public sealed class TextEnumAttribute() : JsonConverterAttribute(typeof(JsonStringEnumConverter));", "[TextEnum]")]
+    [DataRow("[JsonNamingPolicy(JsonKnownNamingPolicy.SnakeCaseLower)] public class {|JRPC005:RequestBase|} { public int LineCount { get; set; } } public sealed class Request : RequestBase;", "[JsonNamingPolicy]")]
+    [DataRow("[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public sealed record {|JRPC005:Request|}(string? Text);", "[JsonIgnore]")]
     [DataRow("public sealed class Request { public Request? {|JRPC005:Next|} { get; set; } }", "contains itself")]
     [DataRow("public sealed class Request { public List<Node> Nodes { get; set; } = []; } public sealed class Node { public List<Request> {|JRPC005:Requests|} { get; set; } = []; }", "contains itself")]
     [DataRow("public class RequestBase { public Nested Nested { get; set; } = new(); } public sealed class Request : RequestBase; public sealed class Nested { public string {|JRPC005:Value|} { get; } = \"\"; }", "'Value' has no public setter")]
@@ -182,12 +185,55 @@ public sealed class TypeTests
             """);
     }
 
+    /// <summary>What the compiler makes of <c>public union Pet(Cat, Dog);</c>. These tests use a compiler without unions.</summary>
+    [TestMethod]
+    [DataRow("[System.Runtime.CompilerServices.Union] public struct Pet : System.Runtime.CompilerServices.IUnion { public Pet(Cat value) { Value = value; } public Pet(Dog value) { Value = value; } public object? Value { get; } }")]
+    [DataRow("[System.Runtime.CompilerServices.Union] public class Pet { public Pet(Cat value) { Value = value; } public Pet(Dog value) { Value = value; } public object? Value { get; } }")]
+    public void Unions(string union)
+    {
+        var types = " public sealed record Cat(string Name); public sealed record Dog(string Name, int Age); " + union;
+
+        Assert.Contains("a union is not possible, use an abstract record with a [JsonDerivedType]", ExpectError("public sealed class Request { public Pet {|JRPC005:Pet|} { get; set; } = default!; }" + types));
+        Assert.Contains("a union is not possible", ExpectError("public sealed class Request { public Pet? {|JRPC005:Pet|} { get; set; } }" + types));
+    }
+
+    [TestMethod]
+    [DataRow("public int Size { get; init; } = 5;", true)]
+    [DataRow("public string? Text { get; init; } = \"a\";", true)]
+    [DataRow("public int[] Items { get; init; } = [];", true)]
+    [DataRow("public string Text { get; init; } = null!;", false)]
+    [DataRow("public string Text { get; init; } = default!;", false)]
+    [DataRow("public int Size { get; init; }", false)]
+    [DataRow("public int Size { get; set; } = 5;", false)]
+    [DataRow("public required int Size { get; init; } = 5;", false)]
+    [DataRow("[JsonRequired] public int Size { get; init; } = 5;", false)]
+    public void InitialValueOfAnInitProperty(string property, bool isError)
+    {
+        // From .NET 11 on, System.Text.Json keeps the initial value
+        var source = Contract($$"""public sealed class Request { {{property}} }""");
+        GeneratorHost.GenerateValid(GeneratorHost.Compile(source));
+
+        var diagnostics = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics;
+
+        CollectionAssert.AreEqual(isError ? new[] { "JRPC005" } : [], diagnostics.Select(static diagnostic => diagnostic.Id).ToArray(), string.Join("\n", diagnostics));
+        if (isError) Assert.Contains("use set, or a constructor parameter with a default value", diagnostics[0].GetMessage());
+    }
+
+    [TestMethod]
+    public void InitialValueOfAConstructorParameter()
+    {
+        var source = Contract("public sealed record Request(int Size = 5) { public int Size { get; init; } = Size; }");
+
+        Assert.IsEmpty(GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics);
+    }
+
     [TestMethod]
     [DataRow("[JsonDerivedType(typeof(Text), \"text\")] public class {|JRPC005:Part|}; public sealed class Text : Part;", "must be abstract")]
     [DataRow("[JsonDerivedType(typeof(Text))] public abstract class {|JRPC005:Part|}; public sealed class Text : Part;", "text or the number")]
     [DataRow("[JsonDerivedType(typeof(Text), \"a\"), JsonDerivedType(typeof(Image), \"a\")] public abstract class {|JRPC005:Part|}; public sealed class Text : Part; public sealed class Image : Part;", "also has the value \"a\"")]
     [DataRow("[JsonDerivedType(typeof(Text), \"text\")] public abstract class {|JRPC005:Part|}; public sealed class Text;", "does not derive")]
     [DataRow("[JsonPolymorphic] public abstract class {|JRPC005:Part|};", "[JsonDerivedType]")]
+    [DataRow("[JsonPolymorphic(IgnoreUnrecognizedTypeDiscriminators = true), JsonDerivedType(typeof(Text), 1)] public abstract class {|JRPC005:Part|}; public sealed class Text : Part;", "[JsonPolymorphic] changes the JSON")]
     [DataRow("public abstract class {|JRPC005:Part|};", "[JsonDerivedType]")]
     [DataRow("[JsonPolymorphic(TypeDiscriminatorPropertyName = \"kind\"), JsonDerivedType(typeof(Text), 1)] public interface Part; public sealed class Text : Part { public int {|JRPC006:Kind|} { get; set; } }", "'kind'")]
     [DataRow("[JsonDerivedType(typeof(Text), 1)] public interface Part; public sealed class Text : Part { public object {|JRPC005:Value|} { get; set; } = 1; }", "object")]

@@ -26,9 +26,11 @@ internal static partial class GeneratorHost
 
     public const string ContextOptions = "[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]";
 
-    private static readonly string s_jsonGenerator = typeof(GeneratorHost).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(static attribute => attribute.Key == "JsonGenerator").Value!;
+    private static readonly string s_jsonGenerator = GetMetadata("JsonGenerator");
     private static readonly Type s_jsonGeneratorType = Assembly.LoadFrom(s_jsonGenerator).GetType("System.Text.Json.SourceGeneration.JsonSourceGenerator", throwOnError: true)!;
     private static readonly MetadataReference[] s_references = GetReferences();
+
+    private static string GetMetadata(string key) => typeof(GeneratorHost).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(attribute => attribute.Key == key).Value!;
 
     // packs/Microsoft.NETCore.App.Ref/<version>/analyzers/dotnet/cs/System.Text.Json.SourceGeneration.dll
     private static MetadataReference[] GetReferences()
@@ -46,6 +48,14 @@ internal static partial class GeneratorHost
             sources.Prepend(Usings).Select((source, i) => Parse(source, $"File{i}.cs", documentation)),
             s_references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable, allowUnsafe: true));
+
+    /// <summary>Makes a project that uses a <c>System.Text.Json</c> before .NET 11. The library does not compile with it, but the generator sees the same as in a project for .NET 10.</summary>
+    public static CSharpCompilation CompileWithOldJson(string source)
+    {
+        var compilation = Compile(source);
+        var json = compilation.References.Single(static reference => Path.GetFileName(reference.Display) == "System.Text.Json.dll");
+        return compilation.ReplaceReference(json, MetadataReference.CreateFromFile(GetMetadata("OldJson")));
+    }
 
     public static SyntaxTree Parse(string source, string path, DocumentationMode documentation = DocumentationMode.Parse) =>
         CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.CSharp14, documentation), path);
