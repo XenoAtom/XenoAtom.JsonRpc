@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics.CodeAnalysis;
+
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
@@ -12,8 +14,20 @@ internal sealed class OpenGroup
     /// <summary>The most bytes that a group adds to each of its calls: a comma and the number of its attachments.</summary>
     private const int MaxExtraBytes = 28;
 
+    private const string LostMessage = "The group belongs to another thread, or an await has lost it. There must be no await between its beginning and its end.";
+
     [ThreadStatic]
     private static OpenGroup? t_current;
+
+    /// <summary>
+    /// The same group, for the code that has begun it. With runtime async, the compiler of SDK 11.0.101 accepts an <c>await</c> while a group is open, and its <see cref="JsonRpcGroup"/> is empty after it (https://github.com/dotnet/roslyn/issues/86469).
+    /// Then this still finds the group, and tells other code that runs on the thread meanwhile that the group is not its own.
+    /// </summary>
+    private static readonly AsyncLocal<OpenGroup?> s_flow = new();
+
+    // What Begin has replaced.
+    private readonly OpenGroup? _previous = t_current;
+    private readonly OpenGroup? _previousOfFlow = s_flow.Value;
 
     // A forgotten group can be disposed by another thread, while this one still makes calls.
     private readonly Lock _gate = new();
@@ -30,8 +44,11 @@ internal sealed class OpenGroup
         TooManyAttachments,
     }
 
-    /// <summary>Gets the group of this thread, or <see langword="null"/>.</summary>
-    internal static OpenGroup? Current
+    /// <summary>Gets the group that a call of this thread joins, or <see langword="null"/>.</summary>
+    internal static OpenGroup? Current => OfThread is { } group && s_flow.Value == group ? group : null;
+
+    /// <summary>Gets the open group of this thread, also when other code has begun it, or <see langword="null"/>.</summary>
+    internal static OpenGroup? OfThread
     {
         get
         {
@@ -45,8 +62,15 @@ internal sealed class OpenGroup
     }
 
     /// <summary>Begins a group.</summary>
-    /// <returns><see langword="null"/> when the thread already has one.</returns>
-    internal static OpenGroup? Begin() => Current is null ? t_current = new OpenGroup() : null;
+    /// <returns><see langword="null"/> when this code already has one.</returns>
+    internal static OpenGroup? Begin()
+    {
+        if (Current is not null) return null;
+        var group = new OpenGroup();
+        t_current = group;
+        s_flow.Value = group;
+        return group;
+    }
 
     /// <summary>Changes the group of this thread. With the memory transport a service can be called while the caller has an open group, which its calls must not join.</summary>
     /// <returns>The previous one.</returns>
@@ -81,9 +105,20 @@ internal sealed class OpenGroup
         }
     }
 
+    /// <summary>Ends the group of this code after an <c>await</c> has lost it. Its calls fail.</summary>
+    /// <exception cref="InvalidOperationException">Always.</exception>
+    [DoesNotReturn]
+    internal static void EndLost()
+    {
+        s_flow.Value?.End(isLost: true);
+        throw new InvalidOperationException(LostMessage);
+    }
+
     /// <summary>Sends the calls.</summary>
     /// <exception cref="InvalidOperationException">The group belongs to another thread, or it has ended.</exception>
-    internal void End()
+    internal void End() => End(isLost: false);
+
+    private void End(bool isLost)
     {
         var isOwner = t_current == this;
         bool wasClosed;
@@ -92,17 +127,17 @@ internal sealed class OpenGroup
             wasClosed = _isClosed;
             Volatile.Write(ref _isClosed, true);
         }
-        if (isOwner) t_current = null;
+        if (isOwner) t_current = _previous;
+        if (s_flow.Value == this) s_flow.Value = _previousOfFlow;
         if (wasClosed) throw new InvalidOperationException("The group was already disposed.");
 
-        if (!isOwner)
+        if (!isOwner || isLost)
         {
-            const string message = "The group belongs to another thread. There must be no await between its beginning and its end.";
             foreach (var part in _parts)
             {
-                foreach (var call in part.Calls) call.Refuse(new JsonRpcException(JsonRpcErrorCodes.WrongState, message) { IsFromClient = true });
+                foreach (var call in part.Calls) call.Refuse(new JsonRpcException(JsonRpcErrorCodes.WrongState, LostMessage) { IsFromClient = true });
             }
-            throw new InvalidOperationException(message);
+            throw new InvalidOperationException(LostMessage);
         }
 
         foreach (var part in _parts) part.Connection.AddGroup(part.Calls);

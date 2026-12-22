@@ -489,7 +489,7 @@ public sealed class GroupTests
     [TestMethod]
     public async Task CallsFailWhenAnotherThreadEndsTheGroup()
     {
-        // As after an await. The compiler does not allow it, so the test uses the object behind it.
+        // The compiler does not allow it, so the test uses the object behind it.
         // There is no await here either while the group is open: other tests would get this thread, and their calls would join.
         var (connection, peer) = Peer.Connect();
         var open = OpenGroup.Begin()!;
@@ -506,6 +506,61 @@ public sealed class GroupTests
         Assert.HasCount(1, peer.Received);
         using (JsonRpcGroup.Begin()) Assert.IsTrue(JsonRpcGroup.IsOpen);
         Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, call)).MayHaveRun);
+    }
+
+    [TestMethod]
+    public async Task CallsFailWhenAnAwaitHasLostTheGroup()
+    {
+        // With runtime async an await in the block compiles. After it the struct is empty, and the code can be on another thread.
+        var (connection, peer) = Peer.Connect();
+        var client = connection.GetClient<IHandWritten>();
+        foreach (var isOtherThread in new[] { true, false })
+        {
+            _ = JsonRpcGroup.Begin();
+            var call = client.SetTimeAsync(default, default);
+            if (isOtherThread) Task.Factory.StartNew(End, default, TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
+            else End();
+            Assert.IsTrue(call.IsCompleted);
+            Assert.IsFalse(JsonRpcGroup.IsOpen);
+            Assert.IsEmpty(peer.Received);
+            _ = client.SetTimeAsync(default, default);
+            Assert.AreEqual("test.hand/setTime", JsonDocument.Parse(peer.Take()).RootElement.GetProperty("method").GetString());
+            Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, call)).MayHaveRun);
+        }
+        End();
+
+        static void End() => Assert.ThrowsExactly<InvalidOperationException>(static () => default(JsonRpcGroup).Dispose());
+    }
+
+    [TestMethod]
+    public void OtherCodeOnTheThreadDoesNotJoin()
+    {
+        // As when the thread of the pool goes on with other work, while the code that has begun the group waits.
+        var (connection, peer) = Peer.Connect();
+        var client = connection.GetClient<IHandWritten>();
+        var other = ExecutionContext.Capture()!;
+        using (JsonRpcGroup.Begin())
+        {
+            _ = client.SetTimeAsync(default, default);
+            ExecutionContext.Run(other, _ =>
+            {
+                Assert.IsTrue(JsonRpcGroup.IsOpen);
+                client.SetTimeAsync(default, default);
+                Assert.HasCount(1, peer.Received);
+                using (JsonRpcGroup.Begin())
+                {
+                    client.SetTimeAsync(default, default);
+                    client.SetTimeAsync(default, default);
+                }
+                Assert.HasCount(2, peer.Received);
+            }, null);
+
+            // The first group goes on.
+            _ = client.SetTimeAsync(default, default);
+            Assert.HasCount(2, peer.Received);
+        }
+        Assert.HasCount(3, peer.Received);
+        Assert.IsFalse(JsonRpcGroup.IsOpen);
     }
 
     [TestMethod]
