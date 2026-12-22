@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- Not on the command line: there it would also reach the generator, which targets netstandard2.0. It also shows the warnings of trimming and NativeAOT in each build. -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\XenoAtom.JsonRpc\XenoAtom.JsonRpc.csproj" />
+    <ProjectReference Include="..\..\src\XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

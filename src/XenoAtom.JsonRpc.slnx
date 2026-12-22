@@ -1,0 +1,27 @@
+<Solution>
+  <Folder Name="/general/">
+    <File Path="../.editorconfig" />
+    <File Path="../.gitattributes" />
+    <File Path="../.github/workflows/ci.yml" />
+    <File Path="../.gitignore" />
+    <File Path="../AGENTS.md" />
+    <File Path="../license.txt" />
+    <File Path="../readme.md" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Build.targets" />
+    <File Path="Directory.Packages.props" />
+    <File Path="dotnet-releaser.toml" />
+    <File Path="global.json" />
+  </Folder>
+  <Folder Name="/samples/">
+    <File Path="../samples/Directory.Build.props" />
+    <File Path="../samples/Directory.Build.targets" />
+    <Project Path="../samples/HelloRpc/HelloRpc.csproj" />
+  </Folder>
+  <Project Path="XenoAtom.JsonRpc.Benchmarks/XenoAtom.JsonRpc.Benchmarks.csproj" />
+  <Project Path="XenoAtom.JsonRpc.Build/XenoAtom.JsonRpc.Build.csproj" />
+  <Project Path="XenoAtom.JsonRpc.Generators.Tests/XenoAtom.JsonRpc.Generators.Tests.csproj" />
+  <Project Path="XenoAtom.JsonRpc.Generators/XenoAtom.JsonRpc.Generators.csproj" />
+  <Project Path="XenoAtom.JsonRpc.Tests/XenoAtom.JsonRpc.Tests.csproj" />
+  <Project Path="XenoAtom.JsonRpc/XenoAtom.JsonRpc.csproj" />
+</Solution>
