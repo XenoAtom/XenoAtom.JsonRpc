@@ -16,7 +16,11 @@ public static class JsonRpcWriter
     /// <param name="json">The writer.</param>
     /// <param name="name">The name of the parameter in UTF-8.</param>
     /// <param name="value">The time.</param>
-    public static void WriteTimeSpan(Utf8JsonWriter json, ReadOnlySpan<byte> name, TimeSpan value) => throw new NotImplementedException();
+    public static void WriteTimeSpan(Utf8JsonWriter json, ReadOnlySpan<byte> name, TimeSpan value)
+    {
+        json.WritePropertyName(name);
+        JsonMetadataServices.TimeSpanConverter.Write(json, value, JsonRpcTypes.TimeSpan.Options);
+    }
 
     /// <summary>Writes a value of any other type.</summary>
     /// <typeparam name="T">The type.</typeparam>
@@ -24,5 +28,9 @@ public static class JsonRpcWriter
     /// <param name="name">The name of the parameter in UTF-8.</param>
     /// <param name="value">The value.</param>
     /// <param name="type">Writes the value, from <see cref="JsonRpcTypes.ForRequests"/>.</param>
-    public static void Write<T>(Utf8JsonWriter json, ReadOnlySpan<byte> name, T value, JsonTypeInfo<T> type) => throw new NotImplementedException();
+    public static void Write<T>(Utf8JsonWriter json, ReadOnlySpan<byte> name, T value, JsonTypeInfo<T> type)
+    {
+        json.WritePropertyName(name);
+        JsonSerializer.Serialize(json, value, type);
+    }
 }

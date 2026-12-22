@@ -4,6 +4,8 @@
 
 using System.ComponentModel;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using XenoAtom.JsonRpc.Generated;
 
 namespace XenoAtom.JsonRpc;
@@ -31,6 +33,7 @@ public sealed class JsonRpcMethodInfo
         Flags = flags;
         _parameters = parameters;
         NameUtf8 = Encoding.UTF8.GetBytes(name);
+        CallHead = [.. ",\"method\":\""u8, .. JsonEncodedText.Encode(name, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).EncodedUtf8Bytes, .. parameters.Length > 0 ? "\",\"params\":"u8 : "\""u8];
         ParametersUtf8 = Array.ConvertAll(parameters, Encoding.UTF8.GetBytes);
     }
 
@@ -64,7 +67,13 @@ public sealed class JsonRpcMethodInfo
 
     internal JsonRpcMethodFlags Flags { get; }
 
+    /// <summary>Gets whether the result can be <see langword="null"/>.</summary>
+    internal bool HasNullableResult => (Flags & JsonRpcMethodFlags.NullableResult) != 0;
+
     internal byte[] NameUtf8 { get; }
+
+    /// <summary>Gets what follows the id in a call, up to the parameters.</summary>
+    internal byte[] CallHead { get; }
 
     internal byte[][] ParametersUtf8 { get; }
 
