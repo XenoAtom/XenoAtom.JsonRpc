@@ -116,6 +116,9 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         private State _state;
         private bool _isReceiverWaiting;
         private bool _isSenderWaiting;
+
+        /// <summary>Whether a sender has not yet read the result of <see cref="_send"/>. A reset before that would throw on the thread that continues it, where nobody can catch it.</summary>
+        private bool _isSendInUse;
         private bool _isClosed;
         private bool _isSenderDisposed;
         private int _maxBytes;
@@ -143,7 +146,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
             {
                 if (_isSenderDisposed) exception = new ObjectDisposedException(nameof(JsonRpcMemoryTransport));
                 else if (_isClosed) isLost = true;
-                else if (_state != State.Empty) exception = new InvalidOperationException("The previous message is still being sent.");
+                else if (_state != State.Empty || _isSendInUse) exception = new InvalidOperationException("The previous message is still being sent. Await each SendAsync before the next one.");
                 else if (_isReceiverWaiting)
                 {
                     _isReceiverWaiting = false;
@@ -172,6 +175,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
                 if (_isClosed) return ValueTask.FromException(CreateClosed());
                 _send.Reset();
                 _isSenderWaiting = true;
+                _isSendInUse = true;
                 return new ValueTask(this, _send.Version);
             }
         }
@@ -259,7 +263,17 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
 
         void IValueTaskSource<JsonRpcMessage?>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => _receive.OnCompleted(continuation, state, token, flags);
 
-        void IValueTaskSource.GetResult(short token) => _send.GetResult(token);
+        void IValueTaskSource.GetResult(short token)
+        {
+            try
+            {
+                _send.GetResult(token);
+            }
+            finally
+            {
+                lock (_gate) _isSendInUse = false;
+            }
+        }
 
         ValueTaskSourceStatus IValueTaskSource.GetStatus(short token) => _send.GetStatus(token);
 

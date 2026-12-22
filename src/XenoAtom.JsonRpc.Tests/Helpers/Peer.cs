@@ -14,6 +14,9 @@ internal sealed class Peer
 {
     private readonly IJsonRpcTransport _transport;
 
+    // A transport sends one message at a time, and OnMessage can send while the previous one is still on its way.
+    private readonly SemaphoreSlim _sending = new(1, 1);
+
     private Peer(IJsonRpcTransport transport) => _transport = transport;
 
     /// <summary>The messages that came, in their order.</summary>
@@ -51,9 +54,20 @@ internal sealed class Peer
 
     public void Read() => _ = ReadAsync();
 
-    public Task SendAsync(string json) => _transport.SendAsync(new JsonRpcMessage(Encoding.UTF8.GetBytes(json)), default).AsTask();
+    public Task SendAsync(string json) => SendAsync(Encoding.UTF8.GetBytes(json));
 
-    public Task SendAsync(byte[] json) => _transport.SendAsync(new JsonRpcMessage(json), default).AsTask();
+    public async Task SendAsync(byte[] json)
+    {
+        await _sending.WaitAsync();
+        try
+        {
+            await _transport.SendAsync(new JsonRpcMessage(json), default);
+        }
+        finally
+        {
+            _sending.Release();
+        }
+    }
 
     public Task CloseAsync() => _transport.DisposeAsync().AsTask();
 

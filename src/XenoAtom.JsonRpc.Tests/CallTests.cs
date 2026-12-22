@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Collections.Concurrent;
+using System.Text;
 using XenoAtom.JsonRpc.Tests.HandWritten;
 
 namespace XenoAtom.JsonRpc.Tests;
@@ -495,6 +496,59 @@ public sealed class CallTests
         }).WaitAsync(Expect.Limit));
         Assert.IsTrue(isCompleted);
         Assert.AreEqual(posts, context.PostCount);
+    }
+
+    [TestMethod]
+    public async Task AnswersAreWrittenOnTheContext()
+    {
+        using var context = new QueueContext();
+        var sent = new ConcurrentQueue<(string Json, int Thread)>();
+        var order = new ConcurrentQueue<string>();
+        var transport = new TestTransport(message =>
+        {
+            sent.Enqueue((Encoding.UTF8.GetString(message.Json.Span), Environment.CurrentManagedThreadId));
+            order.Enqueue("answer");
+            return default;
+        });
+        var service = new HandWrittenService();
+        var connection = new JsonRpcConnection(transport, new JsonRpcOptions { Context = context });
+        connection.Serve<IHandWritten>(service);
+        connection.Start();
+
+        const string add = """{"jsonrpc":"2.0","id":1,"method":"test.hand/add","params":[1,2]}""";
+        const string setTime = """{"jsonrpc":"2.0","id":1,"method":"test.hand/setTime","params":["2026-12-22T18:00:00Z"]}""";
+        foreach (var isElsewhere in new[] { false, true })
+        {
+            // On the context, or a task that another thread ends.
+            Func<Task> wait = isElsewhere ? static () => Task.Run(static () => Thread.Sleep(1)) : static async () => await Task.Yield();
+            service.Add = async (left, right, _) => { await wait().ConfigureAwait(!isElsewhere); return left + right; };
+            StringAssert.Contains(await CallAsync(add), "\"result\":3");
+            service.Add = async (_, _, _) => { await wait().ConfigureAwait(!isElsewhere); throw new JsonRpcException(5, "No"); };
+            StringAssert.Contains(await CallAsync(add), "\"code\":5");
+            service.SetTime = (_, _) => wait();
+            StringAssert.Contains(await CallAsync(setTime), "\"result\":null");
+        }
+
+        // So the answer leaves before anything that the method posts as its last act, for example the end of the process.
+        order.Clear();
+        service.SetTime = async (_, _) =>
+        {
+            await Task.Yield();
+            context.Post(_ => order.Enqueue("posted"), null);
+        };
+        await CallAsync(setTime);
+        await WaitUntilAsync(() => order.Count == 2);
+        CollectionAssert.AreEqual(new[] { "answer", "posted" }, order);
+        await connection.CloseAsync();
+
+        async Task<string> CallAsync(string json)
+        {
+            transport.Deliver(json);
+            await WaitUntilAsync(() => !sent.IsEmpty);
+            Assert.IsTrue(sent.TryDequeue(out var answer));
+            Assert.AreEqual(context.ThreadId, answer.Thread, answer.Json);
+            return answer.Json;
+        }
     }
 
     [TestMethod]

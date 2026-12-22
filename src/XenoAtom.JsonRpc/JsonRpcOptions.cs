@@ -17,6 +17,10 @@ public sealed class JsonRpcOptions
     /// <summary>
     /// Gets the context on which the methods of services start. Without one, they start where the transport received the message. A method that is called while the code already runs on this context starts at once.
     /// </summary>
+    /// <remarks>
+    /// Results and the values of streams are also written there, directly after the method has ended. So a method can return an object that the service changes later on the same context.
+    /// The context has to work until <see cref="JsonRpcConnection.Completion"/> has ended.
+    /// </remarks>
     public SynchronizationContext? Context { get; init; }
 
     /// <summary>Gets an object of the application for the connection, for example who the caller is. It is <see cref="JsonRpcConnection.State"/>.</summary>

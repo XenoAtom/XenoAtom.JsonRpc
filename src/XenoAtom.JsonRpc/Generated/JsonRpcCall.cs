@@ -324,7 +324,7 @@ public sealed class JsonRpcCall
     {
         try
         {
-            await task.ConfigureAwait(false);
+            await task.ConfigureAwait(_connection.IsOnContext);
         }
         catch (Exception exception)
         {
@@ -338,7 +338,7 @@ public sealed class JsonRpcCall
     {
         try
         {
-            await task.ConfigureAwait(false);
+            await task.ConfigureAwait(_connection.IsOnContext);
         }
         catch (Exception exception)
         {
@@ -353,7 +353,7 @@ public sealed class JsonRpcCall
         T result;
         try
         {
-            result = await task.ConfigureAwait(false);
+            result = await task.ConfigureAwait(_connection.IsOnContext);
         }
         catch (Exception exception)
         {

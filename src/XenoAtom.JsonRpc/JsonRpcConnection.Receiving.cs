@@ -366,6 +366,12 @@ public sealed partial class JsonRpcConnection
         return pause;
     }
 
+    /// <summary>
+    /// Gets whether the connection continues, after it has waited for the code of a service, on <see cref="JsonRpcOptions.Context"/>. A result can be an object that the service still changes there, so nothing else may read it.
+    /// Without a context, it continues wherever it is.
+    /// </summary>
+    internal bool IsOnContext => Options.Context is not null;
+
     /// <summary>Disposes each attachment once, also when a message has the same one twice.</summary>
     internal void DisposeAttachments(IReadOnlyList<IDisposable> attachments)
     {

@@ -30,8 +30,7 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
 
     protected JsonRpcConnection Connection { get; } = connection;
 
-    /// <summary>Gets whether an <c>await</c> comes back to the context of the services. Without one, it goes on wherever it is.</summary>
-    protected bool IsOnContext => Connection.Options.Context is not null;
+    protected bool IsOnContext => Connection.IsOnContext;
 
     /// <summary>Answers the call that opened the stream, with the values that are there at once.</summary>
     internal void Start(JsonRpcCall call) => Answer(call, isFirst: true);
@@ -58,8 +57,8 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
         }
 
         call.Stream = this;
-        if (IsMoving) _ = WaitAsync(call);
-        else Answer(call, isFirst: false);
+        if (HasValue) Answer(call, isFirst: false);
+        else _ = WaitAsync(call);
     }
 
     internal static JsonRpcException CreateUnknown() => new(JsonRpcErrorCodes.UnknownStream, "Unknown stream");
@@ -98,10 +97,13 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
         _ = EndAsync(null, null, null);
     }
 
+    /// <summary>Gets whether there is a value that was not sent, because it did not fit into the last answer.</summary>
+    protected abstract bool HasValue { get; }
+
     /// <summary>Gets whether a <c>MoveNextAsync</c> was started whose result is not known.</summary>
     protected abstract bool IsMoving { get; }
 
-    /// <summary>Waits for <c>MoveNextAsync</c>.</summary>
+    /// <summary>Waits for the <c>MoveNextAsync</c> that runs, or for a new one after an answer that was full.</summary>
     /// <returns>Whether there is a value.</returns>
     protected abstract ValueTask<bool> WaitForValueAsync();
 
@@ -239,13 +241,16 @@ internal sealed class ServedStream<T>(JsonRpcConnection connection, JsonRpcMetho
     private ValueTask<bool> _moving;
     private bool _isMoving;
 
-    /// <summary>Whether <c>Current</c> is a value that was not sent, because it did not fit into the last answer.</summary>
+    /// <summary>Whether <c>Current</c> is a value that was not sent.</summary>
     private bool _hasValue;
+
+    protected override bool HasValue => _hasValue;
 
     protected override bool IsMoving => _isMoving;
 
     protected override async ValueTask<bool> WaitForValueAsync()
     {
+        if (!_isMoving) Move();
         try
         {
             _hasValue = await _moving.ConfigureAwait(IsOnContext);
@@ -340,23 +345,24 @@ internal sealed class ServedStream<T>(JsonRpcConnection connection, JsonRpcMetho
     /// <returns><see langword="false"/> when nothing is known yet.</returns>
     private bool TryMove(bool canThrow)
     {
-        if (!_isMoving)
-        {
-            try
-            {
-                _moving = enumerator.MoveNextAsync();
-            }
-            catch (Exception exception)
-            {
-                _moving = ValueTask.FromException<bool>(exception);
-            }
-            _isMoving = true;
-        }
-
+        if (!_isMoving) Move();
         if (!_moving.IsCompleted || (!_moving.IsCompletedSuccessfully && !canThrow)) return false;
         _isMoving = false;
         _hasValue = _moving.GetAwaiter().GetResult();
         return true;
+    }
+
+    private void Move()
+    {
+        try
+        {
+            _moving = enumerator.MoveNextAsync();
+        }
+        catch (Exception exception)
+        {
+            _moving = ValueTask.FromException<bool>(exception);
+        }
+        _isMoving = true;
     }
 
     private void WriteValue(MessageWriter writer, bool isFirst)
