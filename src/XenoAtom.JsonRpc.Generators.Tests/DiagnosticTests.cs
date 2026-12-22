@@ -130,6 +130,25 @@ public sealed class DiagnosticTests
     }
 
     [TestMethod]
+    public void DefaultValueThatTheEnumDoesNotHave()
+    {
+        var errors = GeneratorHost.ExpectErrors($$"""
+            [JsonRpcContract("test", 1, Json = typeof(Json))]
+            public interface IContract
+            {
+                Task OneAsync(Kind {|JRPC003:kind|} = (Kind)7, Kind? {|JRPC003:optional|} = (Kind)7, Kind {|JRPC003:zero|} = default, Kind? none = null, Kind one = Kind.One, {{Token}} = default);
+                Task FlagsAsync(Access {|JRPC003:access|} = (Access)9, Access none = 0, Access both = Access.A | Access.B, {{Token}} = default);
+            }
+            public enum Kind { One = 1, Two }
+            [Flags] public enum Access { A = 3, B = 6 }
+            [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+            [JsonSerializable(typeof(Kind)), JsonSerializable(typeof(Access))]
+            public sealed partial class Json : JsonSerializerContext;
+            """);
+        Assert.Contains("does not have its default value", errors[0]);
+    }
+
+    [TestMethod]
     [DataRow("[JsonRpcContract(\"test\", 1)] public interface {|JRPC003:IContract|}<T> { }")]
     [DataRow("public class Outer<T> { [JsonRpcContract(\"test\", 1)] public interface {|JRPC003:IContract|} { } }")]
     [DataRow("[JsonRpcContract(\"test\", 1)] public interface {|JRPC003:IContract|} : IDisposable { }")]

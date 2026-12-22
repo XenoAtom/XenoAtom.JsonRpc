@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc;
 
@@ -35,6 +36,14 @@ catch (JsonRpcException exception)
 {
     Console.WriteLine($"Error {exception.Code}: {exception.Message}");
 }
+
+// A client without the interface knows the contract only by its description. Its parameters and results are JSON.
+var dynamicClient = new JsonRpcDynamicClient(client);
+var description = await dynamicClient.CallAsync(new JsonRpcDynamicMethod("rpc.discover"), null, default);
+foreach (var method in description.GetProperty("methods").EnumerateArray()) Console.WriteLine($"Method: {method.GetProperty("name")}");
+
+await dynamicClient.CallAsync(new JsonRpcDynamicMethod("sample.clock/setTime"), JsonElement.Parse("""{"time":"2027-01-01T00:00:00Z"}"""), default);
+await foreach (var state in dynamicClient.StreamAsync(new JsonRpcDynamicMethod("sample.clock/watchState"), null, default)) Console.WriteLine($"JSON: {state}");
 
 /// <summary>A clock that can be read and set.</summary>
 [JsonRpcContract("sample.clock", 1, Json = typeof(ClockJson))]

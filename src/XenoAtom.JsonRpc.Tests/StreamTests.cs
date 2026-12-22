@@ -156,6 +156,7 @@ public sealed class StreamTests
     [TestMethod]
     [DataRow("""null""", false)]
     [DataRow("""[1]""", false)]
+    [DataRow("""{"now":1}""", false)]
     [DataRow("""{"token":7,"values":5}""", true)]
     [DataRow("""{"token":7,"values":[1,"a"]}""", true)]
     [DataRow("""{"values":[1,null],"token":7}""", true)]
@@ -649,13 +650,18 @@ public sealed class StreamTests
     {
         // The service opens and ends its streams on another thread, so an end comes long after the message that asks for it.
         using var context = new QueueContext();
-        const int count = 4;
+        const int count = 8;
+
+        // Readers can stop streams faster than one thread ends them, and those that still end have a limit too. So each reader waits until the code of
+        // one stream has ended. The connection forgets this stream only some turns of the context later, and until then its place is needed again.
+        using var running = new SemaphoreSlim(count);
         var pair = new StreamPair(new StreamService { Watch = WatchAsync }, new JsonRpcOptions { MaxStreams = count, Context = context });
         await Task.WhenAll(Enumerable.Range(0, count).Select(reader => Task.Run(async () =>
         {
             var random = new Random(reader);
-            for (var round = 0; round < 3_000; round++)
+            for (var round = 0; round < 1_500; round++)
             {
+                await running.WaitAsync();
                 using var source = new CancellationTokenSource();
                 var values = pair.Client.WatchAsync(source.Token).GetAsyncEnumerator();
                 Assert.IsTrue(await values.MoveNextAsync());
@@ -685,22 +691,26 @@ public sealed class StreamTests
             }
         }))).WaitAsync(TimeSpan.FromSeconds(100));
 
-        // The last ones still end on the context.
+        // The last ones still end on the context. After Completion nothing uses it, so an application can end its loop.
         await pair.ClientConnection.CloseAsync();
         await pair.ServiceConnection.Completion.WaitAsync(Expect.Limit);
+        var posts = context.PostCount;
+        await context.RunAsync(static () => Task.FromResult(true));
+        Assert.AreEqual(posts, context.PostCount);
 
-        static async IAsyncEnumerable<int> WatchAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        async IAsyncEnumerable<int> WatchAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            yield return 1;
-            await Task.Yield();
-            yield return 2;
             try
             {
+                yield return 1;
+                await Task.Yield();
+                yield return 2;
                 await Task.Delay(Timeout.Infinite, cancellationToken);
             }
             finally
             {
                 await Task.Yield();
+                running.Release();
             }
         }
     }

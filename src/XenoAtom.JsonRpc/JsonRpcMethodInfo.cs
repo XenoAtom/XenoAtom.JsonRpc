@@ -24,7 +24,16 @@ public sealed class JsonRpcMethodInfo
     /// <param name="flags">What the attributes and the result of the method say.</param>
     /// <param name="parameters">The names of the parameters on the wire, at most 32.</param>
     [EditorBrowsable(EditorBrowsableState.Never)]
-    public JsonRpcMethodInfo(string name, JsonRpcMethodFlags flags, params string[] parameters)
+    public JsonRpcMethodInfo(string name, JsonRpcMethodFlags flags, params string[] parameters) : this(name, flags, parameters, parameters is { Length: > 0 })
+    {
+    }
+
+    /// <summary>For <see cref="JsonRpcDynamicClient"/>, which does not know the parameters.</summary>
+    /// <param name="name">The full name on the wire.</param>
+    /// <param name="flags">What is known of the method.</param>
+    /// <param name="parameters">The names of the parameters. When there are none, <see cref="JsonRpcRequest.Json"/> is not inside of an object.</param>
+    /// <param name="hasParameters">Whether a call has parameters.</param>
+    internal JsonRpcMethodInfo(string name, JsonRpcMethodFlags flags, string[] parameters, bool hasParameters)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(parameters);
@@ -33,7 +42,7 @@ public sealed class JsonRpcMethodInfo
         Flags = flags;
         _parameters = parameters;
         NameUtf8 = Encoding.UTF8.GetBytes(name);
-        CallHead = [.. ",\"method\":\""u8, .. JsonEncodedText.Encode(name, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).EncodedUtf8Bytes, .. parameters.Length > 0 ? "\",\"params\":"u8 : "\""u8];
+        CallHead = [.. ",\"method\":\""u8, .. JsonEncodedText.Encode(name, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).EncodedUtf8Bytes, .. hasParameters ? "\",\"params\":"u8 : "\""u8];
         ParametersUtf8 = Array.ConvertAll(parameters, Encoding.UTF8.GetBytes);
     }
 

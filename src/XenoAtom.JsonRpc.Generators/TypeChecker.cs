@@ -214,6 +214,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             CheckJsonAttributes(field, type, type);
             var name = Attributes.GetEnumJsonName(field);
             if (!names.Add(name)) diagnostics.Report(Diagnostics.DuplicateJsonName, field, type.ToDisplayString(), name);
+            if (name.Trim().Length != name.Length || name.Length == 0 || name.Contains(',')) Report(field, type, $"the JSON name '{name}' of a value cannot be empty, contain a comma, or begin or end with white space");
             values.Add(new EnumValueModel(field.Name, name, GetSummary(field)));
         }
 
@@ -321,12 +322,14 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         if (_losesInitialValues && constructor is not null && parameter is null && !isRequired && property.SetMethod is { IsInitOnly: true } && HasInitialValue(property))
             Report(property, property.Type, $"System.Text.Json before .NET 11 ignores the initial value of the init property '{property.Name}' when the member is missing: use set, or a constructor parameter with a default value");
         if (Check(property.Type, property) is not { } type) return null;
+        var defaultValue = parameter is { HasExplicitDefaultValue: true } ? Literals.GetDefault(parameter, type) : null;
+        if (type.Shape == TypeShape.Enum && defaultValue is { Json: null }) Report(property, property.Type, $"the enum does not have the default value of '{property.Name}', so JSON has no text for it");
         return new PropertyModel
         {
             Type = type,
             IsRequired = isRequired,
             CanBeOmitted = canBeOmitted,
-            DefaultJson = parameter is { HasExplicitDefaultValue: true } ? Literals.GetDefault(parameter, type).Json : null,
+            DefaultJson = defaultValue?.Json,
         };
     }
 

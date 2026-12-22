@@ -26,7 +26,15 @@ internal sealed class QueueContext : SynchronizationContext, IDisposable
     public override void Post(SendOrPostCallback callback, object? state)
     {
         Interlocked.Increment(ref PostCount);
-        _queue.Add((callback, state));
+        try
+        {
+            _queue.Add((callback, state));
+        }
+        catch (InvalidOperationException)
+        {
+            // A test that failed leaves code behind that still ends. An exception here would end the process and hide the error of the test.
+            base.Post(callback, state);
+        }
     }
 
     public Task<T> RunAsync<T>(Func<Task<T>> function)

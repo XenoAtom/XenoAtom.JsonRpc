@@ -197,7 +197,7 @@ public sealed class ContractTests
                 Task StructsAsync(Guid a = default, DateTime b = default, DateTimeOffset c = default, TimeSpan d = default, Point e = default, CancellationToken cancellationToken = default);
             }
 
-            public enum Kind { One, Two }
+            public enum Kind { One, Two, Negative = -7 }
             public enum Big : ulong { Large = ulong.MaxValue }
             public sealed record Item(int Value);
             public record struct Point(int X, int Y);
