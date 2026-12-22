@@ -30,6 +30,10 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     /// <summary>The token in an answer that opens a stream.</summary>
     private Range _token;
 
+    /// <summary>The attachments, or <see langword="null"/> when the message cannot have any.</summary>
+    private MessageAttachments? _attachments;
+    private MessageAttachments? _previousAttachments;
+
     private MessageWriter()
     {
         // The messages never go into HTML, so only what JSON itself needs is escaped.
@@ -42,6 +46,8 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     /// <summary>Gets how many bytes are written.</summary>
     internal int Length => _length;
 
+    internal int AttachmentCount => _attachments?.Count ?? 0;
+
     /// <summary>Gets a writer with an empty buffer. A converter can make a call while a message is written, so this thread can use several at once.</summary>
     internal static MessageWriter Rent()
     {
@@ -49,6 +55,7 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         t_cached = null;
         writer._buffer = ArrayPool<byte>.Shared.Rent(InitialCapacity);
         writer._length = 0;
+        writer._attachments = null;
         writer.Json.Reset();
         return writer;
     }
@@ -60,6 +67,12 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         writer._length = MessageBuffer.MaxPrefixLength;
         writer.Append(method.CallHead);
         if (method.Parameters.Count > 0) writer.Json.WriteStartObject();
+        if (method.MaxAttachments > 0)
+        {
+            // The generated code writes the parameters now. When it throws, this stays set until the next call, which does no harm.
+            writer._attachments = new MessageAttachments(owner: null);
+            writer._previousAttachments = JsonRpcAttachments.SetWritten(writer._attachments);
+        }
         return writer;
     }
 
@@ -72,6 +85,11 @@ internal sealed class MessageWriter : IBufferWriter<byte>
             Json.Flush();
         }
 
+        if (_attachments is not null)
+        {
+            JsonRpcAttachments.SetWritten(_previousAttachments);
+            _previousAttachments = null;
+        }
         Append("}"u8);
         return Detach();
     }
@@ -81,6 +99,7 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     {
         var writer = Rent();
         writer._length = MessageBuffer.MaxPrefixLength;
+        writer._attachments = call.Attachments;
 
         // Without the brace at the end.
         writer.Append(call.Memory.Span[MessageBuffer.MaxPrefixLength..^1]);
@@ -91,13 +110,18 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         return writer.Detach();
     }
 
-    internal static MessageBuffer WriteResult<T>(in RequestId id, T value, JsonTypeInfo<T> type)
+    /// <summary>Writes an answer.</summary>
+    /// <param name="id">The id of the call.</param>
+    /// <param name="value">The result.</param>
+    /// <param name="type">Writes the result.</param>
+    /// <param name="attachments">Gets the attachments of the result, or <see langword="null"/> when it cannot have any. When this method throws, the caller releases them.</param>
+    internal static MessageBuffer WriteResult<T>(in RequestId id, T value, JsonTypeInfo<T> type, MessageAttachments? attachments)
     {
         var writer = Rent();
+        writer._attachments = attachments;
         writer.AppendAnswerHead(id);
         writer.Append(",\"result\":"u8);
-        JsonSerializer.Serialize(writer.Json, value, type);
-        writer.Json.Flush();
+        writer.Serialize(value, type);
         writer.Append("}"u8);
         return writer.Detach();
     }
@@ -132,9 +156,11 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     /// <summary>Begins an answer with values of a stream.</summary>
     /// <param name="id">The id of the call.</param>
     /// <param name="token">The token of the stream, for the answer that opens it.</param>
-    internal static MessageWriter BeginValues(in RequestId id, long? token)
+    /// <param name="attachments">Gets the attachments of the values, or <see langword="null"/> when they cannot have any.</param>
+    internal static MessageWriter BeginValues(in RequestId id, long? token, MessageAttachments? attachments)
     {
         var writer = Rent();
+        writer._attachments = attachments;
         writer.AppendAnswerHead(id);
         writer.Append(",\"result\":{"u8);
         if (token is { } value)
@@ -154,14 +180,14 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     {
         if (!isFirst) Append(","u8);
         Json.Reset();
-        JsonSerializer.Serialize(Json, value, type);
-        Json.Flush();
+        Serialize(value, type);
     }
 
-    /// <summary>Removes what was written after a length.</summary>
-    internal void Truncate(int length)
+    /// <summary>Removes what was written after a length. The attachments of this part are not disposed.</summary>
+    internal void Truncate(int length, int attachmentCount)
     {
         _length = length;
+        _attachments?.Truncate(attachmentCount);
         Json.Reset();
     }
 
@@ -188,7 +214,7 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     }
 
     /// <summary>Writes the last answer of a stream that has no more values.</summary>
-    internal static MessageBuffer WriteNoValues(in RequestId id) => BeginValues(id, null).EndValues(isFirst: false, isLast: true);
+    internal static MessageBuffer WriteNoValues(in RequestId id) => BeginValues(id, null, null).EndValues(isFirst: false, isLast: true);
 
     /// <summary>Gives the writer back without a message.</summary>
     internal void Drop() => Detach().Release();
@@ -308,10 +334,32 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         _buffer = buffer;
     }
 
+    private void Serialize<T>(T value, JsonTypeInfo<T> type)
+    {
+        if (_attachments is null)
+        {
+            JsonSerializer.Serialize(Json, value, type);
+        }
+        else
+        {
+            var previous = JsonRpcAttachments.SetWritten(_attachments);
+            try
+            {
+                JsonSerializer.Serialize(Json, value, type);
+            }
+            finally
+            {
+                JsonRpcAttachments.SetWritten(previous);
+            }
+        }
+        Json.Flush();
+    }
+
     private MessageBuffer Detach()
     {
-        var message = new MessageBuffer(_buffer, 0, _length);
+        var message = new MessageBuffer(_buffer, 0, _length, _attachments is { Count: > 0 } ? _attachments : null);
         _buffer = [];
+        _attachments = null;
         t_cached = this;
         return message;
     }

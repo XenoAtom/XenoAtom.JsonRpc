@@ -109,6 +109,7 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
     /// <returns>Whether these were the last ones.</returns>
     protected abstract bool Write(JsonRpcCall call, bool isFirst, out MessageBuffer answer);
 
+    /// <summary>Disposes the enumerator, and the attachments of a value that was not sent.</summary>
     protected abstract ValueTask DisposeEnumeratorAsync();
 
     private async Task WaitAsync(JsonRpcCall call)
@@ -256,11 +257,33 @@ internal sealed class ServedStream<T>(JsonRpcConnection connection, JsonRpcMetho
         }
     }
 
-    protected override ValueTask DisposeEnumeratorAsync() => enumerator.DisposeAsync();
+    protected override ValueTask DisposeEnumeratorAsync()
+    {
+        try
+        {
+            if (_hasValue && Connection.CreateAttachments(Method) is { } attachments)
+            {
+                // Only the JSON tells which attachments the value has.
+                try
+                {
+                    MessageWriter.WriteResult(default, enumerator.Current, type, attachments).Release();
+                }
+                finally
+                {
+                    attachments.Release();
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            Connection.ReportFailure(Method, exception);
+        }
+        return enumerator.DisposeAsync();
+    }
 
     protected override bool Write(JsonRpcCall call, bool isFirst, out MessageBuffer answer)
     {
-        var writer = MessageWriter.BeginValues(call.Id, isFirst ? Token : null);
+        var writer = MessageWriter.BeginValues(call.Id, isFirst ? Token : null, Connection.CreateAttachments(Method));
         try
         {
             var start = writer.Length;
@@ -279,6 +302,7 @@ internal sealed class ServedStream<T>(JsonRpcConnection connection, JsonRpcMetho
                 }
 
                 var length = writer.Length;
+                var attachmentCount = writer.AttachmentCount;
                 try
                 {
                     WriteValue(writer, count == 0);
@@ -286,13 +310,13 @@ internal sealed class ServedStream<T>(JsonRpcConnection connection, JsonRpcMetho
                 catch (Exception) when (count > 0)
                 {
                     // The values before it are sent. The next answer has the error.
-                    writer.Truncate(length);
+                    writer.Truncate(length, attachmentCount);
                     break;
                 }
 
                 if (count > 0 && writer.Length - start > MaxValueBytes)
                 {
-                    writer.Truncate(length);
+                    writer.Truncate(length, attachmentCount);
                     break;
                 }
                 _hasValue = false;
@@ -304,6 +328,8 @@ internal sealed class ServedStream<T>(JsonRpcConnection connection, JsonRpcMetho
         }
         catch (Exception)
         {
+            // This disposes the attachments of the value.
+            _hasValue = false;
             writer.Drop();
             throw;
         }
@@ -341,6 +367,10 @@ internal sealed class ServedStream<T>(JsonRpcConnection connection, JsonRpcMetho
         if (writer.Length + MessageWriter.MaxValuesTail > Connection.Options.MaxMessageBytes)
         {
             throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"A value of {Method.Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}");
+        }
+        if (writer.AttachmentCount > 0 && writer.AttachmentCount > Connection.GetMaxAttachments(Method))
+        {
+            throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"A value of {Method.Name} has more attachments than its contract or its transport allows");
         }
     }
 }

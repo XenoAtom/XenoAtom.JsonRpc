@@ -11,7 +11,11 @@ namespace XenoAtom.JsonRpc;
 /// <summary>
 /// A message that is written, in a buffer of the shared pool. A call is written without its beginning, so that it can get another id for another connection: there is space for it.
 /// </summary>
-internal readonly struct MessageBuffer(byte[] array, int start, int end)
+/// <param name="array">The buffer.</param>
+/// <param name="start">Where the message begins.</param>
+/// <param name="end">Where the message ends.</param>
+/// <param name="attachments">What the JSON refers to, or <see langword="null"/>.</param>
+internal readonly struct MessageBuffer(byte[] array, int start, int end, MessageAttachments? attachments = null)
 {
     /// <summary>The space for the beginning of a call.</summary>
     internal const int MaxPrefixLength = 48;
@@ -21,6 +25,8 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end)
     private static ReadOnlySpan<byte> CallPrefix => "{\"jsonrpc\":\"2.0\",\"id\":"u8;
 
     internal byte[] Array { get; } = array;
+
+    internal MessageAttachments? Attachments { get; } = attachments;
 
     internal int Length => end - start;
 
@@ -42,7 +48,7 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end)
         var newStart = MaxPrefixLength - prefix.Length - digitCount;
         prefix.CopyTo(Array.AsSpan(newStart));
         digits[..digitCount].CopyTo(Array.AsSpan(MaxPrefixLength - digitCount));
-        return new MessageBuffer(Array, newStart, end);
+        return new MessageBuffer(Array, newStart, end, Attachments);
     }
 
     /// <summary>Copies a call, because a transport may still read the original.</summary>
@@ -50,20 +56,24 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end)
     {
         var copy = ArrayPool<byte>.Shared.Rent(end);
         Array.AsSpan(MaxPrefixLength, end - MaxPrefixLength).CopyTo(copy.AsSpan(MaxPrefixLength));
-        return new MessageBuffer(copy, MaxPrefixLength, end);
+        return new MessageBuffer(copy, MaxPrefixLength, end, Attachments);
     }
 
     /// <summary>Gets the content of a call without its beginning, to keep it for longer.</summary>
     internal byte[] ToArray() => Array.AsSpan(MaxPrefixLength, end - MaxPrefixLength).ToArray();
 
     /// <summary>Makes a call from what <see cref="ToArray"/> returned.</summary>
-    internal static MessageBuffer FromArray(byte[] content)
+    internal static MessageBuffer FromArray(byte[] content, MessageAttachments? attachments)
     {
         var array = ArrayPool<byte>.Shared.Rent(MaxPrefixLength + content.Length);
         content.CopyTo(array, MaxPrefixLength);
-        return new MessageBuffer(array, MaxPrefixLength, MaxPrefixLength + content.Length);
+        return new MessageBuffer(array, MaxPrefixLength, MaxPrefixLength + content.Length, attachments);
     }
 
-    /// <summary>Gives the buffer back. Nobody can still read it.</summary>
-    internal void Release() => ArrayPool<byte>.Shared.Return(Array);
+    /// <summary>Gives the buffer back, and disposes the attachments of an answer. Nobody can still read it.</summary>
+    internal void Release()
+    {
+        ArrayPool<byte>.Shared.Return(Array);
+        Attachments?.Release();
+    }
 }

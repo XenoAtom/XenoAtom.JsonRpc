@@ -13,9 +13,10 @@ namespace XenoAtom.JsonRpc;
 /// <param name="provider">Gives the connection.</param>
 /// <param name="method">The method that returns the stream.</param>
 /// <param name="call">The call without its beginning.</param>
+/// <param name="attachments">The attachments of the call, which belong to the caller, or <see langword="null"/>.</param>
 /// <param name="type">Reads a value.</param>
 /// <param name="cancellationToken">The token that the method got.</param>
-internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonRpcMethodInfo method, byte[] call, JsonTypeInfo<T> type, CancellationToken cancellationToken) : IAsyncEnumerable<T>
+internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonRpcMethodInfo method, byte[] call, IReadOnlyList<IDisposable>? attachments, JsonTypeInfo<T> type, CancellationToken cancellationToken) : IAsyncEnumerable<T>
 {
     public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default) => new Enumerator(this, cancellationToken);
 
@@ -35,6 +36,7 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
         private byte[]? _token;
 
         private List<T> _values = [];
+        private ValueAttachments? _attachments;
         private int _next;
         private bool _isStarted;
 
@@ -112,8 +114,8 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
                     lock (_gate)
                     {
                         if (_isDisposed) return false;
+                        if (MoveInValues()) return true;
                     }
-                    if (MoveInValues()) return true;
                     if (_token is null) return false;
                 }
             }
@@ -168,7 +170,7 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
             }
 
             _isStarted = true;
-            var first = new PendingValues<T>(_stream.Provider, _stream.Method, MessageBuffer.FromArray(_stream.Call), _stream.Type, _stream.Method, _cancellationToken) { HasMoved = _hasMoved, MayHaveRun = ended is not null };
+            var first = new PendingValues<T>(_stream.Provider, _stream.Method, MessageBuffer.FromArray(_stream.Call, _stream.Attachments is { } attachments ? new MessageAttachments(attachments) : null), _stream.Type, _stream.Method, _cancellationToken) { HasMoved = _hasMoved, MayHaveRun = ended is not null };
             first.Start(ended);
             var firstValues = await first.Task.ConfigureAwait(false);
             _hasMoved = first.HasMoved;
@@ -178,25 +180,35 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
 
         private void SetValues(StreamValues<T> values, byte[]? token)
         {
-            _values = values.Items;
-            _next = 0;
             if (values.Items.Count > 0) _hasMoved = false;
-            lock (_gate) _token = token;
+            lock (_gate)
+            {
+                _values = values.Items;
+                _next = 0;
+                _attachments = values.Attachments;
+                _token = token;
+            }
         }
 
         /// <summary>Tells the other side that nobody reads the stream anymore, when it is open there.</summary>
         private void Stop()
         {
             byte[]? token;
+            ValueAttachments? attachments;
+            int next;
             lock (_gate)
             {
                 token = _token;
                 _token = null;
+                attachments = _attachments;
+                _attachments = null;
+                next = _next;
+                _values = [];
+                _next = 0;
             }
 
             _isStarted = true;
-            _values = [];
-            _next = 0;
+            attachments?.DisposeFrom(next);
             if (token is not null) _connection!.AbortStream(token);
         }
     }
@@ -207,6 +219,8 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
 
     private byte[] Call { get; } = call;
 
+    private IReadOnlyList<IDisposable>? Attachments { get; } = attachments;
+
     private JsonTypeInfo<T> Type { get; } = type;
 
     private CancellationToken CancellationToken { get; } = cancellationToken;
@@ -216,7 +230,19 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
 /// <param name="Items">The values.</param>
 /// <param name="Token">The token as JSON when the call has opened a stream, otherwise <see langword="null"/>.</param>
 /// <param name="IsFinished">Whether these are the last values of a stream that was open.</param>
-internal readonly record struct StreamValues<T>(List<T> Items, byte[]? Token, bool IsFinished);
+/// <param name="Attachments">The attachments of the values, or <see langword="null"/>.</param>
+internal readonly record struct StreamValues<T>(List<T> Items, byte[]? Token, bool IsFinished, ValueAttachments? Attachments);
+
+/// <summary>The attachments of values that wait until the client asks for them. Those of the values that it never gets are disposed.</summary>
+/// <param name="attachments">What the converters took.</param>
+/// <param name="ends">For each value, how many were taken up to its end.</param>
+internal sealed class ValueAttachments(ReceivedAttachments attachments, List<int> ends)
+{
+    internal void DisposeFrom(int value)
+    {
+        if (value < ends.Count) attachments.DisposeTaken(value == 0 ? 0 : ends[value - 1]);
+    }
+}
 
 /// <summary>A call for values: the one that opens a stream, or <c>$/enumerator/next</c>.</summary>
 internal sealed class PendingValues<T>(IJsonRpcConnectionProvider provider, JsonRpcMethodInfo method, MessageBuffer message, JsonTypeInfo<T> type, JsonRpcMethodInfo streamMethod, CancellationToken cancellationToken)
@@ -226,15 +252,19 @@ internal sealed class PendingValues<T>(IJsonRpcConnectionProvider provider, Json
 
     internal Task<StreamValues<T>> Task => _source.Task;
 
+    internal override int MaxAttachments => streamMethod.MaxAttachments;
+
     protected override string Name => streamMethod.Name;
 
     protected override void SetResult(ReadOnlySpan<byte> json)
     {
         var answer = StreamAnswer.Read(json);
+        var received = JsonRpcAttachments.Received;
+        var ends = received is null ? null : new List<int>();
         List<T> values;
         try
         {
-            values = answer.ReadValues(type, streamMethod.HasNullableResult);
+            values = answer.ReadValues(type, streamMethod.HasNullableResult, ends);
         }
         catch (Exception)
         {
@@ -242,7 +272,7 @@ internal sealed class PendingValues<T>(IJsonRpcConnectionProvider provider, Json
             if (Method.IsStream && !answer.Token.IsEmpty) Connection!.AbortStream(answer.Token);
             throw;
         }
-        _source.SetResult(new StreamValues<T>(values, answer.Token.IsEmpty ? null : answer.Token.ToArray(), answer.IsFinished));
+        _source.SetResult(new StreamValues<T>(values, answer.Token.IsEmpty ? null : answer.Token.ToArray(), answer.IsFinished, received is null ? null : new ValueAttachments(received, ends!)));
     }
 
     protected override void SetException(JsonRpcException exception) => _source.SetException(exception);

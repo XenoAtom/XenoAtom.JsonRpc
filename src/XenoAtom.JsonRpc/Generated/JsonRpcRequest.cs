@@ -77,7 +77,7 @@ public readonly ref struct JsonRpcRequest
     {
         ArgumentNullException.ThrowIfNull(type);
         var message = _writer.EndCall(_method);
-        var stream = new RemoteStream<T>(_provider, _method, message.ToArray(), type, _cancellationToken);
+        var stream = new RemoteStream<T>(_provider, _method, message.ToArray(), message.Attachments?.Items, type, _cancellationToken);
         message.Release();
         return stream;
     }
