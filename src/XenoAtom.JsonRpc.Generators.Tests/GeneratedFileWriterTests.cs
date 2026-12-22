@@ -51,8 +51,9 @@ public sealed class GeneratedFileWriterTests
             [JsonRpcContract("sample.clock", 1)] public interface IClock { Task SetAsync(CancellationToken cancellationToken); }
             """;
         GeneratorHost.GenerateValid(GeneratorHost.Compile(source), out var output);
-        var path = Path.Combine(_folder, "Test.dll");
-        using (var stream = File.Create(path)) Assert.IsTrue(output.Emit(stream).Success);
+        const string name = nameof(AssemblyIsReadWithoutLoadingIt); // Other tests load an assembly with the usual name
+        var path = Path.Combine(_folder, $"{name}.dll");
+        using (var stream = File.Create(path)) Assert.IsTrue(output.WithAssemblyName(name).Emit(stream).Success);
 
         var files = GeneratedFile.Read(path);
 
@@ -61,7 +62,7 @@ public sealed class GeneratedFileWriterTests
         Assert.AreEqual("", files.Single(static file => file.Path == "empty.txt").Content);
         Assert.AreEqual(Describe("Task SetAsync(CancellationToken cancellationToken);"), files.Single(static file => file.Path == Contract).Content);
         File.Delete(path); // Nothing keeps it open
-        Assert.IsFalse(AppDomain.CurrentDomain.GetAssemblies().Any(static assembly => assembly.GetName().Name == "Test"));
+        Assert.IsFalse(AppDomain.CurrentDomain.GetAssemblies().Any(static assembly => assembly.GetName().Name == name));
     }
 
     [TestMethod]
