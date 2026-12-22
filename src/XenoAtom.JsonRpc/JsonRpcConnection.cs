@@ -20,7 +20,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
 
     private static readonly AsyncLocal<JsonRpcConnection?> s_current = new();
 
-    // It protects all fields that can change. It is never held during a call of the transport, a service, a converter, a timer or other code of the user:
+    // It protects all fields that can change. Only the clock is read under it. It is never held during a call of the transport, a service, a converter, a timer or other code of the user:
     // with the memory transport a whole call, its method and its answer happen inside of one SendAsync.
     private readonly Lock _gate = new();
     private readonly IJsonRpcTransport _transport;

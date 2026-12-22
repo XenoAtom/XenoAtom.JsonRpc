@@ -60,6 +60,7 @@ public sealed partial class JsonRpcConnection
                 if (message.Attachments.Count > 0) DisposeAttachments(message.Attachments);
 
                 if (Pause() is { } pause) await pause.ConfigureAwait(false);
+                if (Volatile.Read(ref _isTransportDisposed)) return;
             }
         }
         catch (JsonRpcException exception)
