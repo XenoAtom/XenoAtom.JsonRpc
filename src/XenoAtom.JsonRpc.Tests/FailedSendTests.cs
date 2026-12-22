@@ -377,11 +377,114 @@ public sealed class FailedSendTests
         Assert.AreEqual(2_000, old.NextSetTimeCount);
         Assert.HasCount(1, old.Sent);
 
-        // A client that has only the old connection gets its error at once.
-        await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, old.Connection.GetClient<IHandWritten>().SetTimeAsync(default, default));
+        // A client that has only the old connection waits for the reason with the first call.
+        var waiting = old.Connection.GetClient<IHandWritten>().SetTimeAsync(default, default);
+        Assert.IsFalse(waiting.IsCompleted);
         old.Transport.End();
+        Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, waiting)).MayHaveRun);
         await refused.WaitAsync(Expect.Limit);
         Assert.AreEqual(2_001, old.NextSetTimeCount);
+    }
+
+    [TestMethod]
+    public async Task CallsMadeWhileTheRestIsReadGetTheReason()
+    {
+        var old = new OldConnection { Failure = OldConnection.Refused };
+        var client = old.Connection.GetClient<IHandWritten>();
+        using var source = new CancellationTokenSource();
+        var first = client.SetTimeAsync(default, default);
+        var second = client.AddAsync(1, 2);
+        var oneWay = client.LogAsync("a", null, default).AsTask();
+        var cancelled = client.SetTimeAsync(default, source.Token);
+        source.Cancel();
+        await Assert.ThrowsAsync<TaskCanceledException>(() => cancelled.WaitAsync(Expect.Limit));
+        Assert.IsFalse(first.IsCompleted || second.IsCompleted || oneWay.IsCompleted);
+
+        old.Transport.Deliver("""{"jsonrpc":"2.0","method":"$/closed","params":{"code":-32010,"message":"Not you","data":{"permission":"a"},"last":0}}""");
+        foreach (var call in new[] { first, second.AsTask(), oneWay })
+        {
+            var exception = await Expect.ErrorAsync(JsonRpcErrorCodes.Denied, call);
+            Assert.AreEqual("Not you", exception.Message);
+            Assert.AreEqual("a", exception.Permission);
+            Assert.IsFalse(exception.MayHaveRun);
+        }
+        Assert.HasCount(1, old.Sent);
+    }
+
+    [TestMethod]
+    public async Task CallThatWaitsHasItsDeadlineAndTheLimit()
+    {
+        var old = new OldConnection(TimeSpan.FromSeconds(0.4)) { Failure = OldConnection.Refused };
+        var client = old.Connection.GetClient<IHandWritten>();
+        _ = client.SetTimeAsync(default, default);
+        old.Time.Advance(TimeSpan.FromSeconds(0.3));
+        var call = client.SetTimeAsync(default, default);
+        old.Time.Advance(TimeSpan.FromSeconds(0.3));
+        Assert.IsFalse(call.IsCompleted);
+        old.Time.Advance(TimeSpan.FromSeconds(0.1));
+        Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.DeadlineExceeded, call)).MayHaveRun);
+
+        var last = client.SetTimeAsync(default, default);
+        old.Time.Advance(TimeSpan.FromSeconds(0.3));
+        Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, last)).MayHaveRun);
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, client.SetTimeAsync(default, default));
+    }
+
+    [TestMethod]
+    public async Task CallThatWaitsGoesToAConnectionThatCameMeanwhile()
+    {
+        var old = new OldConnection { Failure = OldConnection.Refused };
+        var next = new Pair(old.NextService);
+        var current = old.Connection;
+        var client = JsonRpcContract<IHandWritten>.Info.CreateClient(new Provider(() => current));
+        var calls = new[] { client.SetTimeAsync(default, default), client.SetTimeAsync(default, default) };
+        current = next.ClientConnection;
+        old.Transport.End();
+        await Task.WhenAll(calls).WaitAsync(Expect.Limit);
+        Assert.AreEqual(2, old.NextSetTimeCount);
+    }
+
+    [TestMethod]
+    public async Task GroupMadeWhileTheRestIsReadGetsTheReason()
+    {
+        var old = new OldConnection { Failure = OldConnection.Refused };
+        var client = old.Connection.GetClient<IHandWritten>();
+        using var source = new CancellationTokenSource();
+        Task begun, second, cancelled;
+        Task<int> third;
+        using (JsonRpcGroup.Begin())
+        {
+            begun = client.SetTimeAsync(default, default);
+            Assert.IsEmpty(old.Sent);
+        }
+        using (JsonRpcGroup.Begin())
+        {
+            second = client.SetTimeAsync(default, default);
+            third = client.AddAsync(1, 2).AsTask();
+            cancelled = client.SetTimeAsync(default, source.Token);
+        }
+        Assert.IsTrue(old.Connection.Closed.IsCancellationRequested);
+        source.Cancel();
+        await Expect.CancelledAsync(cancelled);
+        Assert.IsFalse(begun.IsCompleted || second.IsCompleted || third.IsCompleted);
+
+        old.Transport.Deliver("""{"jsonrpc":"2.0","method":"$/closed","params":{"code":-32010,"message":"Not you","last":0}}""");
+        foreach (var call in new[] { begun, second, third }) Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.Denied, call)).MayHaveRun);
+        Assert.HasCount(1, old.Sent);
+    }
+
+    [TestMethod]
+    public async Task NoCallWaitsAfterCloseAsync()
+    {
+        var old = new OldConnection { Failure = OldConnection.Refused };
+        var client = old.Connection.GetClient<IHandWritten>();
+        var open = client.SetTimeAsync(default, default);
+        var closing = old.Connection.CloseAsync();
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, client.SetTimeAsync(default, default));
+        Assert.IsFalse(open.IsCompleted);
+        old.Transport.End();
+        await closing;
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, open);
     }
 
     /// <summary>A connection whose sending can fail, and a client that goes to a good connection after that.</summary>

@@ -41,6 +41,9 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     /// <summary>Gets or sets whether the call cannot change its connection anymore.</summary>
     internal bool HasMoved { get => _hasMoved; init => _hasMoved = value; }
 
+    /// <summary>Gets whether the call waits on a connection whose send has failed, when there is no other connection.</summary>
+    internal bool CanWait { get; init; } = true;
+
     /// <summary>Sets whether the method can have run before this call.</summary>
     internal bool MayHaveRun { init => _mayHaveRun = value; }
 
@@ -73,18 +76,17 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     internal bool IsSent;
 
     /// <summary>Sends the call. When this is not possible, the task fails.</summary>
-    /// <param name="ended">A connection that has ended and is not used again, or <see langword="null"/>.</param>
-    internal void Start(JsonRpcConnection? ended = null)
+    internal void Start()
     {
         // Nobody else knows the call yet, so only the cancellation can end it before the field is set, and it does not need the field.
         if (cancellationToken.CanBeCanceled) _registration = cancellationToken.UnsafeRegister(static state => ((PendingCall)state!).Cancel(), this);
 
         // The other answers of a group would wait for the next value of a stream.
-        if (OpenGroup.Current is not { } group || Method == EnumeratorMethods.Next || !TryJoin(group)) Send(ended);
+        if (OpenGroup.Current is not { } group || Method == EnumeratorMethods.Next || !TryJoin(group)) Send();
     }
 
-    /// <summary>Sends a call of a group that could not be added with the other ones, because the connection has ended.</summary>
-    internal void SendAlone() => Send(null);
+    /// <summary>Sends a call of a group that could not be added with the other ones, because the connection has ended. It goes to the next one, or waits as any other call.</summary>
+    internal void SendAlone() => Send();
 
     /// <summary>Gives the message of a call back that ended before it was sent.</summary>
     /// <returns><see langword="false"/> when the call has not ended.</returns>
@@ -192,7 +194,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
             if (state == BufferSent) old.Release();
         }
         _remaining = connection.GetRemaining(Due);
-        Send(connection);
+        Send();
     }
 
     /// <summary>Reads the result and ends the task with it.</summary>
@@ -266,30 +268,31 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         if (connection.Options.IsTracingEnabled) Message = Tracing.AddParent(Message);
     }
 
-    private void Send(JsonRpcConnection? ended)
+    private void Send()
     {
+        JsonRpcConnection? ended = null;
         while (true)
         {
             if (GetConnection() is not { } connection) return;
-            if (connection == ended)
-            {
-                RefuseEnded(connection);
-                return;
-            }
+
+            // The provider has no other connection yet, so this was no change.
+            var isSame = connection == ended;
+            if (isSame) _hasMoved = false;
 
             AddTrace(connection);
-            var result = connection.TryAdd(this);
+            var result = connection.TryAdd(this, canWait: CanWait && (isSame || _hasMoved));
             switch (result)
             {
                 case JsonRpcConnection.AddResult.Added:
                     return;
-                case JsonRpcConnection.AddResult.Ended when !_hasMoved:
+                case JsonRpcConnection.AddResult.Ended when !_hasMoved && !isSame:
                     // The connection ended while the provider returned it.
                     _hasMoved = true;
                     ended = connection;
                     continue;
                 case JsonRpcConnection.AddResult.Ended:
-                    RefuseEnded(connection);
+                    var reason = connection.GetEndReason(out var isReasonOfOtherSide);
+                    Refuse(CreateEnded(reason, isReasonOfOtherSide));
                     return;
                 default:
                     Refuse(result);
@@ -318,13 +321,6 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     {
         OnMessageSent(Message);
         Fail(exception);
-    }
-
-    /// <summary>Refuses the call because the connection had ended before it could be added, and there is no other one.</summary>
-    private void RefuseEnded(JsonRpcConnection connection)
-    {
-        var reason = connection.GetEndReason(out var isReasonOfOtherSide);
-        Refuse(CreateEnded(reason, isReasonOfOtherSide));
     }
 
     /// <summary>Gets whether the other side ends its calls with its reason, and they do not go to another connection.</summary>

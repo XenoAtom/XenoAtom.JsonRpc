@@ -68,7 +68,7 @@ public sealed partial class JsonRpcConnection
 
                     if (!isJson) EndAfterParseError();
                     else if (envelope.IsGroup) ProcessGroup(message.Json.Span, attachments);
-                    else if (attachments is null && JsonRpcAttachments.Received is null && OpenGroup.Current is null) Process(message.Json.Span, envelope, method, 0, null);
+                    else if (attachments is null && JsonRpcAttachments.Received is null && OpenGroup.OfThread is null) Process(message.Json.Span, envelope, method, 0, null);
                     else ProcessIsolated(message.Json.Span, envelope, method, attachments, null);
                 }
                 finally

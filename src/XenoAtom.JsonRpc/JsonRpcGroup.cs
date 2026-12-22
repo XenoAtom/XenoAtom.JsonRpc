@@ -11,7 +11,7 @@ namespace XenoAtom.JsonRpc;
 /// <para>The service starts the calls in their order, before it reads another message, and sends all answers together. A group is an envelope and not a transaction: when the third call fails, the first two have happened.</para>
 /// <para>A call that does not fit fails when it is made: see <see cref="JsonRpcOptions.MaxGroupCalls"/> and <see cref="JsonRpcOptions.MaxMessageBytes"/>. One that is cancelled before the end of the block is not sent.</para>
 /// <para>A stream that is enumerated in the block is opened with the group. Asking for its next values is never part of a group, because the other answers would wait for them.</para>
-/// <para>The calls leave with <see cref="Dispose"/>, so an <c>await</c> inside of the block would wait for ever. It does not compile, because a <see langword="ref"/> struct cannot be alive there.</para>
+/// <para>The calls leave with <see cref="Dispose"/>, so an <c>await</c> inside of the block would wait for ever. It does not compile, because a <see langword="ref"/> struct cannot be alive there. With runtime async, the compiler of SDK 11.0.101 misses this error: then <see cref="Dispose"/> throws, and the calls fail with <see cref="JsonRpcErrorCodes.WrongState"/>.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -30,7 +30,14 @@ public readonly ref struct JsonRpcGroup
     // Null for a group inside of another one.
     private readonly OpenGroup? _group;
 
-    private JsonRpcGroup(OpenGroup? group) => _group = group;
+    // False only when an await has lost the content of this struct, or Begin was not called.
+    private readonly bool _hasBegun;
+
+    private JsonRpcGroup(OpenGroup? group)
+    {
+        _group = group;
+        _hasBegun = true;
+    }
 
     /// <summary>
     /// Begins a group on this thread. A group inside of another one joins it, and its calls leave with the outer one.
@@ -39,11 +46,15 @@ public readonly ref struct JsonRpcGroup
     public static JsonRpcGroup Begin() => new(OpenGroup.Begin());
 
     /// <summary>Gets whether this thread has an open group. An event loop can check it to find one that was never disposed.</summary>
-    public static bool IsOpen => OpenGroup.Current is not null;
+    public static bool IsOpen => OpenGroup.OfThread is not null;
 
     /// <summary>
     /// Sends the calls of the group. For a group inside of another one it does nothing.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The group belongs to another thread, or it was already disposed. Its calls fail.</exception>
-    public void Dispose() => _group?.End();
+    /// <exception cref="InvalidOperationException">There was an <c>await</c> in the block, or the group was already disposed. Its calls that are not sent fail.</exception>
+    public void Dispose()
+    {
+        if (!_hasBegun) OpenGroup.EndLost();
+        _group?.End();
+    }
 }
