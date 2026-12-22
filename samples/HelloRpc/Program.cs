@@ -15,6 +15,9 @@ var clock = client.GetClient<IClock>();
 await clock.SetTimeAsync(new DateTimeOffset(2026, 12, 22, 18, 0, 0, TimeSpan.Zero), default);
 Console.WriteLine($"State: {await clock.GetStateAsync(default)}");
 
+// A stream gives its values as the client asks for them.
+await foreach (var state in clock.WatchStateAsync(default)) Console.WriteLine($"Watched: {state}");
+
 // An error of the service becomes an exception of the client.
 try
 {
