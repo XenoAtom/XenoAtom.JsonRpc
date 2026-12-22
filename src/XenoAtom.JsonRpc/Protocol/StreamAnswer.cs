@@ -12,7 +12,7 @@ namespace XenoAtom.JsonRpc;
 /// </summary>
 internal ref struct StreamAnswer
 {
-    /// <summary>The token, or nothing. Another library can have tokens that are no numbers.</summary>
+    /// <summary>The token of a stream that is still open, or nothing. Another library can have tokens that are no numbers.</summary>
     internal ReadOnlySpan<byte> Token;
 
     /// <summary>The array with the values, or nothing.</summary>
@@ -57,6 +57,7 @@ internal ref struct StreamAnswer
                 answer.IsValid &= type is JsonTokenType.True or JsonTokenType.False;
             }
         }
+        if (answer.IsFinished) answer.Token = default;
         return answer;
     }
 

@@ -120,11 +120,13 @@ public sealed class StreamTests
     [DataRow("""{}""", "")]
     [DataRow("""{"values":null,"token":null}""", "")]
     [DataRow("""{"values":[1,2],"other":[{"token":1}]}""", "1 2")]
+    [DataRow("""{"token":1,"values":[1,2],"finished":true}""", "1 2")]
+    [DataRow("""{"finished":true,"token":1}""", "")]
     public async Task ClientReadsACompleteStream(string result, string expected)
     {
         var (connection, peer) = Peer.Connect();
         peer.OnMessage = message => _ = peer.SendAsync($$"""{"jsonrpc":"2.0","id":1,"result":{{result}}}""");
-        Assert.AreEqual(expected, await ReadAsync(connection.GetClient<IStreams>().CountAsync(1, default)));
+        Assert.AreEqual(expected, await ReadAsync(connection.GetClient<IStreams>().CountAsync(1, default)).WaitAsync(Expect.Limit));
         Assert.HasCount(1, peer.Received);
     }
 
