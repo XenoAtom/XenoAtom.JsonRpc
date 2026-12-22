@@ -17,6 +17,9 @@ public sealed partial class JsonRpcConnection
     private readonly Queue<OutgoingMessage> _queue = new();
     private long _queuedBytes;
     private bool _isSending;
+
+    /// <summary>Whether sending has failed. Then <see cref="_isSending"/> stays set, so that nothing more is sent.</summary>
+    private bool _hasSendFailed;
     private bool _isSendingClosed;
     private bool _isTransportClosed;
 
@@ -222,22 +225,20 @@ public sealed partial class JsonRpcConnection
         call.Complete(default);
     }
 
-    /// <summary>Ends the connection. The buffer does not go back to the pool, because a receiver may still read it.</summary>
+    /// <summary>Ends the connection after it has read what the other side sent before. The buffer does not go back to the pool, because a receiver may still read it.</summary>
     private void OnSendFailed(in OutgoingMessage message, Exception exception)
     {
-        if (exception is JsonRpcException { MayHaveRun: false } && message.Call is { } call)
+        lock (_gate)
         {
-            lock (_gate)
+            _hasSendFailed = true;
+            if (exception is JsonRpcException { MayHaveRun: false } && message.Call is { } call && IsPending(call))
             {
-                if (IsPending(call))
-                {
-                    // The call has certainly not run. It waits again, until the end below takes it out of the queue.
-                    call.IsSent = false;
-                    Enqueue(message);
-                }
+                // The call has certainly not run. It waits again, until the end takes it out of the queue.
+                call.IsSent = false;
+                Enqueue(message);
             }
         }
-        End(CreateTransportFailure(exception), null, isTransportUsable: false);
+        End(CreateTransportFailure(exception), null, EndMode.ReadRest);
     }
 
     /// <summary>Gets the next message. When there is none, this thread is not the sender anymore.</summary>
@@ -289,8 +290,7 @@ public sealed partial class JsonRpcConnection
 
     /// <summary>Ends the calls of this side, or moves them to another connection.</summary>
     /// <param name="areOneWayKept">Whether answers and one-way calls are still sent.</param>
-    /// <param name="last">The last call that the other side has started, or <see langword="null"/>.</param>
-    private void EndCalls(bool areOneWayKept, long? last)
+    private void EndCalls(bool areOneWayKept)
     {
         List<(PendingCall Call, bool HasNotRun)>? calls = null;
         JsonRpcException? reason;
@@ -302,7 +302,7 @@ public sealed partial class JsonRpcConnection
             foreach (var call in _pending.Values)
             {
                 if (areOneWayKept && call.Method.IsOneWay) continue;
-                (calls ??= []).Add((call, !call.IsSent || (!call.Method.IsOneWay && call.Id > last)));
+                (calls ??= []).Add((call, !call.IsSent || (!call.Method.IsOneWay && call.Id > _last)));
             }
 
             if (calls is not null)
@@ -451,7 +451,7 @@ public sealed partial class JsonRpcConnection
         if (isPauseOver)
         {
             var exception = new JsonRpcException(JsonRpcErrorCodes.Exhausted, "The other side does not read its answers.");
-            End(exception, exception, isTransportUsable: true);
+            End(exception, exception, EndMode.Tell);
         }
         if (isCloseOver) DisposeTransport();
 
