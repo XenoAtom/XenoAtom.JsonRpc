@@ -165,7 +165,8 @@ public sealed partial class JsonRpcConnection
 
         if (!envelope.IsValidAnswer || (call is not null && attachmentCount > call.MaxAttachments))
         {
-            call?.FailUnreadableAnswer();
+            if (call is not null && attachmentCount > call.MaxAttachments) call.FailTooManyAttachments(attachmentCount);
+            else call?.FailUnreadableAnswer();
 
             // It can be only too deep or have too many attachments, and has still opened a stream.
             if ((call is null || call.Method.IsStream) && !envelope.HasError) AbortLateStream(json[envelope.Result]);
