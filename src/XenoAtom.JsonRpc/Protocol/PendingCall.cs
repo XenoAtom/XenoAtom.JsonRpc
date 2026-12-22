@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -123,16 +124,10 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     {
         if (HasEnded) return;
         _mayHaveRun |= !hasNotRun;
-        if (isReasonOfOtherSide && reason is not null && reason.Code != JsonRpcErrorCodes.Unavailable)
-        {
-            Fail(new JsonRpcException(reason.Code, reason.Message) { Permission = reason.Permission, Reference = reason.Reference, MayHaveRun = _mayHaveRun, IsFromClient = true });
-            return;
-        }
-
-        if (_hasMoved || (!hasNotRun && !Method.IsIdempotent))
+        if (_hasMoved || (!hasNotRun && !Method.IsIdempotent) || IsRefusal(reason, isReasonOfOtherSide))
         {
             if (!IsSent) OnMessageSent(Message);
-            Fail(CreateUnavailable(reason));
+            Fail(CreateEnded(reason, isReasonOfOtherSide));
             return;
         }
 
@@ -189,7 +184,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
 
             if (connection == ended)
             {
-                Refuse(CreateUnavailable(ended.EndReason));
+                RefuseEnded(connection);
                 return;
             }
 
@@ -210,7 +205,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
                     ended = connection;
                     continue;
                 case JsonRpcConnection.AddResult.Ended:
-                    Refuse(CreateUnavailable(connection.EndReason));
+                    RefuseEnded(connection);
                     return;
                 case JsonRpcConnection.AddResult.TooLarge:
                     Refuse(CreateExhausted($"The call of {Method.Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}."));
@@ -232,6 +227,22 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         OnMessageSent(Message);
         Fail(exception);
     }
+
+    /// <summary>Refuses the call because the connection had ended before it could be added, and there is no other one.</summary>
+    private void RefuseEnded(JsonRpcConnection connection)
+    {
+        var reason = connection.GetEndReason(out var isReasonOfOtherSide);
+        Refuse(CreateEnded(reason, isReasonOfOtherSide));
+    }
+
+    /// <summary>Gets whether the other side ends its calls with its reason, and they do not go to another connection.</summary>
+    private static bool IsRefusal([NotNullWhen(true)] JsonRpcException? reason, bool isReasonOfOtherSide) => isReasonOfOtherSide && reason is not null && reason.Code != JsonRpcErrorCodes.Unavailable;
+
+    /// <summary>Creates the error of a call whose connection has ended and that does not go to another one.</summary>
+    private JsonRpcException CreateEnded(JsonRpcException? reason, bool isReasonOfOtherSide)
+        => IsRefusal(reason, isReasonOfOtherSide)
+            ? new(reason.Code, reason.Message) { Permission = reason.Permission, Reference = reason.Reference, MayHaveRun = _mayHaveRun, IsFromClient = true }
+            : CreateUnavailable(reason);
 
     private JsonRpcException CreateUnavailable(Exception? inner)
         => new(JsonRpcErrorCodes.Unavailable, _mayHaveRun ? $"The connection has ended during the call of {Method.Name}." : $"There is no connection for the call of {Method.Name}.", inner) { MayHaveRun = _mayHaveRun, IsFromClient = true };

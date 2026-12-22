@@ -13,6 +13,8 @@ namespace XenoAtom.JsonRpc.Tests;
 [TestClass]
 public sealed class FailedSendTests
 {
+    private const string Refusal = """{"jsonrpc":"2.0","method":"$/closed","params":{"code":-32010,"message":"Not you","data":{"permission":"melody.time"},"last":0}}""";
+
     [TestMethod]
     [Timeout(60_000)]
     public async Task WhatTheOtherSideSentBeforeItClosedIsStillRead()
@@ -52,7 +54,7 @@ public sealed class FailedSendTests
         var old = new OldConnection { Failure = OldConnection.Refused };
         var call = old.Client.SetTimeAsync(default, default);
         var oneWay = old.Client.LogAsync("a", null, default).AsTask();
-        old.Transport.Deliver("""{"jsonrpc":"2.0","method":"$/closed","params":{"code":-32010,"message":"Not you","data":{"permission":"melody.time"},"last":0}}""");
+        old.Transport.Deliver(Refusal);
 
         foreach (var task in new[] { call, old.Connection.Completion })
         {
@@ -66,6 +68,61 @@ public sealed class FailedSendTests
         await oneWay.WaitAsync(Expect.Limit);
         Assert.AreEqual(1, old.NextLogCount);
         Assert.AreEqual(0, old.NextSetTimeCount);
+    }
+
+    [TestMethod]
+    [Timeout(60_000)]
+    public async Task TheReasonWinsWhenItIsReadWhileTheSendFails()
+    {
+        // The read loop gets $/closed on another thread, at about the moment when the send of the first call fails.
+        var results = new Dictionary<string, int>();
+        for (var i = 0; i < 20_000; i++)
+        {
+            var transport = new TestTransport(_ => throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "EPIPE"));
+            var connection = new JsonRpcConnection(transport);
+            connection.Start();
+            var client = connection.GetClient<IHandWritten>();
+            transport.Deliver(Refusal);
+            Thread.SpinWait(i % 100);
+            var call = client.SetTimeAsync(default, default);
+            foreach (var task in new[] { call, connection.Completion })
+            {
+                var exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => task.WaitAsync(Expect.Limit));
+                var result = $"{(task == call ? "call" : "Completion")} {exception.Code} {exception.Permission} {exception.Message}";
+                results[result] = results.GetValueOrDefault(result) + 1;
+            }
+        }
+        CollectionAssert.AreEquivalent(new[] { "call -32010 melody.time Not you", "Completion -32010 melody.time Not you" }, results.Keys, string.Join('\n', results));
+    }
+
+    [TestMethod]
+    [Timeout(60_000)]
+    public async Task CallAfterARefusalGetsTheReason()
+    {
+        var old = new OldConnection();
+        old.Transport.Deliver(Refusal);
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Denied, old.Connection.Completion);
+
+        // The provider has only this connection, or gets refused each time.
+        foreach (var provider in new IJsonRpcConnectionProvider[] { old.Connection, new Provider(() => Refuse(new OldConnection())) })
+        {
+            var exception = await Expect.ErrorAsync(JsonRpcErrorCodes.Denied, JsonRpcContract<IHandWritten>.Info.CreateClient(provider).SetTimeAsync(default, default));
+            Assert.AreEqual("Not you", exception.Message);
+            Assert.AreEqual("melody.time", exception.Permission);
+            Assert.IsFalse(exception.MayHaveRun);
+        }
+
+        // A provider that has another connection is asked first.
+        await old.Client.SetTimeAsync(default, default).WaitAsync(Expect.Limit);
+        Assert.AreEqual(1, old.NextSetTimeCount);
+        Assert.IsEmpty(old.Sent);
+
+        static JsonRpcConnection Refuse(OldConnection connection)
+        {
+            connection.Transport.Deliver(Refusal);
+            Assert.IsTrue(connection.Connection.Closed.WaitHandle.WaitOne(Expect.Limit));
+            return connection.Connection;
+        }
     }
 
     [TestMethod]
