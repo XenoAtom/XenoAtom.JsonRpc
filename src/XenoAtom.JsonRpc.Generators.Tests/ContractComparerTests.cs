@@ -216,6 +216,8 @@ public sealed class ContractComparerTests
     [DataRow("{}", 1)]
     [DataRow("""{"info":{"title":"test","version":"1.2"}}""", 1)]
     [DataRow("""{"info":{"title":"test","version":"one"}}""", 1)]
+    [DataRow("""{"info":{"title":"test","version":null}}""", 1)]
+    [DataRow("""{"info":{"title":"test","version":"1.99999999999"}}""", 1)]
     [DataRow("""{"info":{"title":"other","version":"1.2"}}""", 1)]
     [DataRow("""{"info":{"title":"test","version":"2.0"}}""", 1)]
     [DataRow("""{"info":{"title":"test","version":"1.2"},"methods":[{"name":"test/get"}]}""", 1)]
@@ -228,6 +230,34 @@ public sealed class ContractComparerTests
         Assert.AreEqual(line, error.Line);
         Assert.Contains("'test'", error.Message);
     }
+
+    [TestMethod]
+    [DataRow(1, "test.openrpc.json")]
+    [DataRow(2, "test.v2.openrpc.json")]
+    public void RemovedContract(int version, string fileName)
+    {
+        var published = OpenRpcTests.Describe(Source.Replace("\"test\", 1", $"\"test\", {version}")).Json;
+
+        var error = PublishedContract.CheckRemoved(fileName, published);
+
+        Assert.IsNotNull(error);
+        Assert.AreEqual("JRPC101", error.Code);
+        Assert.AreEqual($"The project has no contract 'test' {version}.x any more. This breaks programs that use it: restore it, or delete this file when it is no longer offered.", error.Message);
+        Assert.Contains("\"title\": \"test\"", published.Split('\n')[error.Line - 1]);
+
+        // The same file with another name was not written by this library
+        Assert.IsNull(PublishedContract.CheckRemoved("copy.openrpc.json", published));
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("[]")]
+    [DataRow("{\n<<<<<<< HEAD\n")]
+    [DataRow("""{"openrpc":"1.4.0","info":{"title":"test","version":"1.0.0"},"methods":[]}""")]
+    [DataRow("""{"openrpc":"1.4.0","info":{"title":"test","version":"1.0"},"methods":[{"name":"get"}]}""")]
+    [DataRow("""{"openrpc":"1.4.0","info":{"title":"test","version":null},"methods":[]}""")]
+    [DataRow("""{"openrpc":"1.4.0","info":{"title":"Test of somebody","version":"1.0"},"methods":[]}""")]
+    public void FileOfSomebodyElseIsNoRemovedContract(string published) => Assert.IsNull(PublishedContract.CheckRemoved("test.openrpc.json", published));
 
     /// <summary>The oldest MSBuild that can run the task has these assemblies in version 9.0 or 10.0.0.0, and refuses a higher one.</summary>
     [TestMethod]

@@ -111,6 +111,35 @@ try
     Build(project, true, "-p:UpdateContracts=true");
     Check(File.ReadAllText(published).Contains("int64", StringComparison.Ordinal), "a deleted file is written again");
 
+    Step("Removed contract");
+    var third = File.ReadAllText(published);
+    var current = File.ReadAllText(Path.Combine(project, "IClock.cs"));
+    WriteContract($"#if NET10_0\n{current}\n#endif");
+    Build(project, true);
+    Check(true, "one target framework with the contract is enough");
+    WriteContract(current.Replace("sample.clock", "sample.watch"));
+    const string removed = "error JRPC101: The project has no contract 'sample.clock' 1.x any more.";
+    output = Build(project, false);
+    Check(output.Contains(published + "(4", StringComparison.Ordinal) && output.Contains(removed, StringComparison.Ordinal), "JRPC101 at the published file of a renamed contract");
+    WriteContract("");
+    Check(Build(project, false, "-p:UpdateContracts=true").Contains(removed, StringComparison.Ordinal) && File.ReadAllText(published) == third, "also without any contract, and an update does not hide it");
+    var projectFile = Path.Combine(project, "My Service.csproj");
+    var projectText = File.ReadAllText(projectFile);
+    File.WriteAllText(projectFile, projectText.Replace($"<TargetFrameworks>{string.Join(';', frameworks)}</TargetFrameworks>", $"<TargetFramework>{frameworks[0]}</TargetFramework>"));
+    Check(Build(project, false).Contains(removed, StringComparison.Ordinal), "also with one target framework");
+    File.WriteAllText(projectFile, projectText);
+    Build(project, true, "-t:Clean");
+    var shared = Path.Combine(root, "contracts");
+    Directory.CreateDirectory(shared);
+    File.Move(published, Path.Combine(shared, "sample.clock.openrpc.json"));
+    File.WriteAllText(published, "{}");
+    Build(project, true);
+    Check(true, "a clean, and a file of somebody else, are no error");
+    Build(project, true, "-p:JsonRpcContractsFolder=../contracts");
+    Check(true, "a folder outside of the project can have the contracts of others");
+    File.Move(Path.Combine(shared, "sample.clock.openrpc.json"), published, overwrite: true);
+    WriteContract(current);
+
     Step("Project that references the first one");
     var other = Path.Combine(root, "Other");
     Directory.CreateDirectory(other);

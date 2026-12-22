@@ -40,6 +40,7 @@
     <None Include="$(JsonRpcGeneratorAssembly)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
     <None Include="$(JsonRpcBuildAssembly)" Pack="true" PackagePath="tasks/netstandard2.0" Visible="false" />
     <None Include="buildTransitive/XenoAtom.JsonRpc.targets" Pack="true" PackagePath="buildTransitive" />
+    <None Include="buildMultiTargeting/XenoAtom.JsonRpc.targets" Pack="true" PackagePath="buildMultiTargeting" />
   </ItemGroup>
 
   <ItemGroup>

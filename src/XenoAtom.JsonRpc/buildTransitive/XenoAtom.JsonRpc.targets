@@ -8,6 +8,8 @@
     - Before that, while a contract is in development, nothing is compared and everything can change.
     - From then on, a change that breaks programs is the error JRPC101, and each other change is JRPC102 until Minor is raised. Only text of the documentation needs nothing.
       Raise Minor once: further additions are free until UpdateContracts writes the file again, which is the next publication.
+    - A published contract that the project does not have any more is JRPC101 too. Delete its file when it is no longer offered. This is only checked when the folder is inside of the project folder,
+      because several projects can share another one. In a project with several target frameworks, it is enough that one of them has the contract, so a build of only one of them does not check it.
     - UpdateContracts never writes over a published contract that has one of these errors. When a contract was published too early and no program uses it, delete its file first.
     - A new major version is another contract with a file of its own. Both can be in the project at the same time.
 
@@ -31,6 +33,7 @@
   </ItemGroup>
 
   <UsingTask TaskName="XenoAtom.JsonRpc.Build.WriteJsonRpcFiles" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
+  <UsingTask TaskName="XenoAtom.JsonRpc.Build.FindRemovedContracts" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
 
   <!-- Here and not above, because the path of obj is not complete where NuGet imports this file. -->
   <Target Name="_PrepareJsonRpcFiles">
@@ -59,10 +62,33 @@
   </Target>
 
   <!-- Also when the target above had nothing to do. `dotnet clean` deletes what is in FileWrites. -->
-  <Target Name="_CollectJsonRpcFiles" AfterTargets="WriteJsonRpcFiles" DependsOnTargets="_PrepareJsonRpcFiles" Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+  <Target Name="_CollectJsonRpcFiles" Returns="@(JsonRpcGeneratedFile)" AfterTargets="WriteJsonRpcFiles" DependsOnTargets="_PrepareJsonRpcFiles" Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
     <ItemGroup>
       <JsonRpcGeneratedFile Include="$(_JsonRpcOutputFolder)\**\*" />
       <FileWrites Include="@(JsonRpcGeneratedFile);$(_JsonRpcStamp)" />
     </ItemGroup>
+  </Target>
+
+  <!--
+    Finds published contracts that the project does not have any more. With several target frameworks, this runs in the outer build after all of them, and not in each one.
+    It needs no stamp: the task only runs when there is a file without a contract.
+  -->
+  <Target Name="_FindRemovedJsonRpcContracts"
+          AfterTargets="_CollectJsonRpcFiles;Build"
+          DependsOnTargets="_PrepareJsonRpcFiles"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and ('$(IsCrossTargetingBuild)' == 'true' or '$(TargetFrameworks)' == '')">
+    <PropertyGroup>
+      <_JsonRpcProjectFolder>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)'))</_JsonRpcProjectFolder>
+    </PropertyGroup>
+    <ItemGroup Condition="$([MSBuild]::NormalizeDirectory('$(_JsonRpcContractsFolder)').StartsWith('$(_JsonRpcProjectFolder)', StringComparison.OrdinalIgnoreCase))">
+      <_JsonRpcRemovedContract Include="$(_JsonRpcContractsFolder)\*.openrpc.json" />
+    </ItemGroup>
+    <MSBuild Condition="'$(IsCrossTargetingBuild)' == 'true' and '@(_JsonRpcRemovedContract)' != ''" Projects="@(_InnerBuildProjects)" Targets="_CollectJsonRpcFiles" BuildInParallel="$(BuildInParallel)">
+      <Output TaskParameter="TargetOutputs" ItemName="JsonRpcGeneratedFile" />
+    </MSBuild>
+    <ItemGroup>
+      <_JsonRpcRemovedContract Remove="@(JsonRpcGeneratedFile->'$(_JsonRpcContractsFolder)\%(Filename)%(Extension)')" />
+    </ItemGroup>
+    <FindRemovedContracts Condition="'@(_JsonRpcRemovedContract)' != ''" Files="@(_JsonRpcRemovedContract)" />
   </Target>
 </Project>
