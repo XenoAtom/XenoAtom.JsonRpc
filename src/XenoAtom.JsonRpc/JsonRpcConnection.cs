@@ -101,11 +101,12 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     internal JsonRpcOptions Options { get; }
 
     /// <summary>Gets why the connection has ended, for the exceptions of its calls.</summary>
-    internal JsonRpcException? EndReason
+    internal JsonRpcException? GetEndReason(out bool isOfOtherSide)
     {
-        get
+        lock (_gate)
         {
-            lock (_gate) return _endReason;
+            isOfOtherSide = _isReasonOfOtherSide;
+            return _endReason;
         }
     }
 
@@ -210,22 +211,37 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     /// <param name="failure">What <see cref="Completion"/> fails with, or <see langword="null"/>.</param>
     /// <param name="reason">The reason: of this side, which is sent, or of the other side.</param>
     /// <param name="mode">What happens with the transport.</param>
-    private void End(JsonRpcException? failure, JsonRpcException? reason, EndMode mode)
+    /// <param name="isOtherSide">Whether the other side sent <c>$/closed</c>.</param>
+    /// <param name="last">The last call of this side that the other side has started, or <see langword="null"/> when it did not tell.</param>
+    private void End(JsonRpcException? failure, JsonRpcException? reason, EndMode mode, bool isOtherSide = false, long? last = null)
     {
         bool isFirst, hasEnded;
         lock (_gate)
         {
+            // All under one lock: a send can fail at the same moment as $/closed is read, and must not replace its reason.
             isFirst = !_isClosing;
             hasEnded = _hasEnded;
+            if (isOtherSide) _last = last;
+
+            // A send usually fails because the other side has closed. Completion tells the same as when this was read first.
+            if (isFirst || (isOtherSide && _isFailureOfSend))
+            {
+                // A service that waits for Completion must not pass it on as an error of its own.
+                failure?.IsFromClient = true;
+                _failure = failure;
+            }
+
+            // For the calls that are still open. When this side has closed first, these are only one-way calls.
+            if (isFirst || (isOtherSide && reason is not null))
+            {
+                _endReason = reason ?? failure;
+                _isReasonOfOtherSide = isOtherSide && reason is not null;
+            }
+
             if (isFirst)
             {
                 _isClosing = true;
                 _isFailureOfSend = mode == EndMode.ReadRest;
-                _failure = failure;
-
-                // A service that waits for Completion must not pass it on as an error of its own.
-                failure?.IsFromClient = true;
-                _endReason = reason ?? failure;
             }
         }
 
@@ -271,25 +287,6 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
                 break;
         }
         CancelServiceCalls();
-    }
-
-    /// <summary>Ends the connection because the other side sent <c>$/closed</c>.</summary>
-    private void EndByOtherSide(JsonRpcException? reason, long? last)
-    {
-        lock (_gate)
-        {
-            // For the calls that are still open. When this side has closed first, these are only one-way calls.
-            _last = last;
-
-            // The send failed because the other side has closed. Completion tells the same as when this was read first.
-            if (_isFailureOfSend) _failure = reason;
-            if (reason is not null)
-            {
-                _endReason = reason;
-                _isReasonOfOtherSide = true;
-            }
-        }
-        End(reason, reason, EndMode.Dispose);
     }
 
     /// <summary>Sends <c>$/closed</c> after what still waits. The transport is disposed after it.</summary>
