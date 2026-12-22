@@ -1,0 +1,68 @@
+<Project>
+  <!--
+    Writes the description of each contract of the project to obj/…/jsonrpc/<contract>.openrpc.json after the compilation, and compares it with the published one.
+    NuGet imports this file for each project that references the package. A project that references the library by path imports it itself, as samples/HelloRpc does.
+
+    Publish a contract:
+    - A contract is published when the project contains contracts/<contract>.openrpc.json. `dotnet build -p:UpdateContracts=true` writes this file. Commit it.
+    - Before that, while a contract is in development, nothing is compared and everything can change.
+    - From then on, a change that breaks programs is the error JRPC101, and each other change is JRPC102 until Minor is raised. Only text of the documentation needs nothing.
+      Raise Minor once: further additions are free until UpdateContracts writes the file again, which is the next publication.
+    - UpdateContracts never writes over a published contract that has one of these errors. When a contract was published too early and no program uses it, delete its file first.
+    - A new major version is another contract with a file of its own. Both can be in the project at the same time.
+
+    Properties of the project:
+    - UpdateContracts: true writes the published contracts, best on the command line.
+    - JsonRpcContractsFolder: the folder with the published contracts, "contracts" by default.
+
+    Targets that need the files run after WriteJsonRpcFiles and find them in @(JsonRpcGeneratedFile). The files can come from other generators too: each [assembly: JsonRpcGeneratedFile]
+    is written, and only those that end with .openrpc.json are compared.
+  -->
+  <PropertyGroup>
+    <JsonRpcContractsFolder Condition="'$(JsonRpcContractsFolder)' == ''">contracts</JsonRpcContractsFolder>
+    <JsonRpcBuildAssembly Condition="'$(JsonRpcBuildAssembly)' == ''">$(MSBuildThisFileDirectory)..\tasks\netstandard2.0\XenoAtom.JsonRpc.Build.dll</JsonRpcBuildAssembly>
+    <!-- TaskHostFactory for a project that builds the task itself: MSBuild would keep the assembly open otherwise. -->
+    <JsonRpcTaskFactory Condition="'$(JsonRpcTaskFactory)' == ''">AssemblyTaskFactory</JsonRpcTaskFactory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Visual Studio does not start MSBuild when nothing has changed, and does not know these files. -->
+    <UpToDateCheckInput Include="$(JsonRpcContractsFolder)\*.openrpc.json" />
+  </ItemGroup>
+
+  <UsingTask TaskName="XenoAtom.JsonRpc.Build.WriteJsonRpcFiles" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
+
+  <!-- Here and not above, because the path of obj is not complete where NuGet imports this file. -->
+  <Target Name="_PrepareJsonRpcFiles">
+    <PropertyGroup>
+      <_JsonRpcOutputFolder>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'jsonrpc'))</_JsonRpcOutputFolder>
+      <_JsonRpcContractsFolder>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(JsonRpcContractsFolder)'))</_JsonRpcContractsFolder>
+      <!-- Written last and only without an error, so an error comes again with the next build. -->
+      <_JsonRpcStamp>$(_JsonRpcOutputFolder).stamp</_JsonRpcStamp>
+      <_JsonRpcOutputs>$(_JsonRpcStamp)</_JsonRpcOutputs>
+      <!-- A file that never exists: an update always runs. -->
+      <_JsonRpcOutputs Condition="'$(UpdateContracts)' == 'true'">$(_JsonRpcStamp).update</_JsonRpcOutputs>
+    </PropertyGroup>
+    <ItemGroup>
+      <_JsonRpcInput Include="@(IntermediateAssembly->'%(FullPath)');$(JsonRpcBuildAssembly);$(_JsonRpcContractsFolder)\*.openrpc.json" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="WriteJsonRpcFiles"
+          AfterTargets="CoreCompile"
+          DependsOnTargets="_PrepareJsonRpcFiles"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'"
+          Inputs="@(_JsonRpcInput)"
+          Outputs="$(_JsonRpcOutputs)">
+    <WriteJsonRpcFiles Assembly="@(IntermediateAssembly->'%(FullPath)')" OutputFolder="$(_JsonRpcOutputFolder)" ContractsFolder="$(_JsonRpcContractsFolder)" UpdateContracts="$(UpdateContracts)" />
+    <Touch Files="$(_JsonRpcStamp)" AlwaysCreate="true" />
+  </Target>
+
+  <!-- Also when the target above had nothing to do. `dotnet clean` deletes what is in FileWrites. -->
+  <Target Name="_CollectJsonRpcFiles" AfterTargets="WriteJsonRpcFiles" DependsOnTargets="_PrepareJsonRpcFiles" Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+    <ItemGroup>
+      <JsonRpcGeneratedFile Include="$(_JsonRpcOutputFolder)\**\*" />
+      <FileWrites Include="@(JsonRpcGeneratedFile);$(_JsonRpcStamp)" />
+    </ItemGroup>
+  </Target>
+</Project>
