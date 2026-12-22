@@ -31,6 +31,21 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
 
     internal bool HasEnded => Volatile.Read(ref _hasEnded) != 0;
 
+    /// <summary>Gets whether the call counts for <see cref="JsonRpcOptions.MaxCalls"/>. Waiting for the next values of a stream does not, because the stream can be idle for ever.</summary>
+    internal bool IsCounted { get; } = !method.IsOneWay && method != EnumeratorMethods.Next;
+
+    /// <summary>Gets whether the other side answered with an error.</summary>
+    internal bool HasErrorAnswer { get; private set; }
+
+    /// <summary>Gets or sets whether the call cannot change its connection anymore.</summary>
+    internal bool HasMoved { get => _hasMoved; init => _hasMoved = value; }
+
+    /// <summary>Sets whether the method can have run before this call.</summary>
+    internal bool MayHaveRun { init => _mayHaveRun = value; }
+
+    /// <summary>Gets the name of the method for exceptions.</summary>
+    protected virtual string Name => Method.Name;
+
     internal bool CanBeCancelled => cancellationToken.CanBeCanceled;
 
     /// <summary>Gets the message. The connection adds the id.</summary>
@@ -54,11 +69,12 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     internal bool IsSent;
 
     /// <summary>Sends the call. When this is not possible, the task fails.</summary>
-    internal void Start()
+    /// <param name="ended">A connection that has ended and is not used again, or <see langword="null"/>.</param>
+    internal void Start(JsonRpcConnection? ended = null)
     {
         // Nobody else knows the call yet, so only the cancellation can end it before the field is set, and it does not need the field.
         if (cancellationToken.CanBeCanceled) _registration = cancellationToken.UnsafeRegister(static state => ((PendingCall)state!).Cancel(), this);
-        Send(null);
+        Send(ended);
     }
 
     /// <summary>Claims the right to end the call.</summary>
@@ -92,11 +108,19 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         if (TryEnd()) SetException(exception);
     }
 
+    /// <summary>Ends the call with the error that the other side sent.</summary>
+    internal void FailByAnswer(JsonRpcException exception)
+    {
+        HasErrorAnswer = true;
+        Fail(exception);
+    }
+
     /// <summary>Ends the call with its answer.</summary>
     /// <param name="json">The result.</param>
-    internal void Complete(ReadOnlySpan<byte> json)
+    /// <returns><see langword="false"/> when it has already ended. Then the result is not read.</returns>
+    internal bool TryComplete(ReadOnlySpan<byte> json)
     {
-        if (!TryEnd()) return;
+        if (!TryEnd()) return false;
         try
         {
             SetResult(json);
@@ -105,13 +129,14 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         {
             SetException(CreateUnreadableAnswer(exception));
         }
+        return true;
     }
 
     internal void FailUnreadableAnswer() => Fail(CreateUnreadableAnswer(null));
 
     /// <summary>Ends a call whose deadline has passed.</summary>
     internal void Expire(bool wasSent)
-        => Fail(new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, $"The call of {Method.Name} took longer than its deadline.") { MayHaveRun = _mayHaveRun || wasSent, IsFromClient = true });
+        => Fail(new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, $"The call of {Name} took longer than its deadline.") { MayHaveRun = _mayHaveRun || wasSent, IsFromClient = true });
 
     /// <summary>
     /// Goes on after the end of the connection: on the next connection, or with an error.
@@ -208,7 +233,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
                     RefuseEnded(connection);
                     return;
                 case JsonRpcConnection.AddResult.TooLarge:
-                    Refuse(CreateExhausted($"The call of {Method.Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}."));
+                    Refuse(CreateExhausted($"The call of {Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}."));
                     return;
                 case JsonRpcConnection.AddResult.TooManyCalls:
                     Refuse(CreateExhausted($"The connection has {nameof(JsonRpcOptions.MaxCalls)} open calls."));
@@ -245,11 +270,11 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
             : CreateUnavailable(reason);
 
     private JsonRpcException CreateUnavailable(Exception? inner)
-        => new(JsonRpcErrorCodes.Unavailable, _mayHaveRun ? $"The connection has ended during the call of {Method.Name}." : $"There is no connection for the call of {Method.Name}.", inner) { MayHaveRun = _mayHaveRun, IsFromClient = true };
+        => new(JsonRpcErrorCodes.Unavailable, _mayHaveRun ? $"The connection has ended during the call of {Name}." : $"There is no connection for the call of {Name}.", inner) { MayHaveRun = _mayHaveRun, IsFromClient = true };
 
     private JsonRpcException CreateExhausted(string message) => new(JsonRpcErrorCodes.Exhausted, message) { MayHaveRun = _mayHaveRun, IsFromClient = true };
 
-    private JsonRpcException CreateUnreadableAnswer(Exception? inner) => new(JsonRpcErrorCodes.InternalError, $"The answer of {Method.Name} cannot be read.", inner) { IsFromClient = true };
+    private JsonRpcException CreateUnreadableAnswer(Exception? inner) => new(JsonRpcErrorCodes.InternalError, $"The answer of {Name} cannot be read.", inner) { IsFromClient = true };
 }
 
 /// <summary>A call without a result.</summary>

@@ -20,6 +20,9 @@ public sealed partial class JsonRpcConnection
     private readonly Dictionary<RequestId, JsonRpcCall> _serviceCalls = [];
     private JsonRpcCall? _firstServiceCall;
     private int _serviceCallCount;
+
+    /// <summary>The calls of <see cref="EnumeratorMethods"/> among them. They do not count for <see cref="JsonRpcOptions.MaxCalls"/>, because each open stream has at most one.</summary>
+    private int _streamReadCount;
     private long _lastStarted;
 
     /// <summary>Whether the read loop runs.</summary>
@@ -34,6 +37,7 @@ public sealed partial class JsonRpcConnection
         Ended,
         IdInUse,
         TooManyCalls,
+        TooManyStreams,
     }
 
     /// <summary>Reads the messages until the transport ends. When the connection closes, it goes on without starting calls, because the other side may wait for it.</summary>
@@ -86,11 +90,12 @@ public sealed partial class JsonRpcConnection
     private ServedMethod? FindMethod(ReadOnlySpan<byte> json, in Envelope envelope)
     {
         if (!envelope.IsValidCall || envelope.IsTooDeep) return null;
-        ServedMethod? method;
-        if (envelope.EscapedMethod is null) _methodsByUtf8.TryGetValue(json[envelope.Method], out method);
-        else _methods.TryGetValue(System.Text.Encoding.UTF8.GetBytes(envelope.EscapedMethod), out method);
-        return method;
+        var name = GetMethodName(json, envelope);
+        return _methodsByUtf8.TryGetValue(name, out var method) ? method : EnumeratorMethods.Find(name);
     }
+
+    private static ReadOnlySpan<byte> GetMethodName(ReadOnlySpan<byte> json, in Envelope envelope)
+        => envelope.EscapedMethod is null ? json[envelope.Method] : System.Text.Encoding.UTF8.GetBytes(envelope.EscapedMethod);
 
     private void Process(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method)
     {
@@ -113,8 +118,7 @@ public sealed partial class JsonRpcConnection
         }
         else
         {
-            var name = envelope.EscapedMethod is null ? json[envelope.Method] : System.Text.Encoding.UTF8.GetBytes(envelope.EscapedMethod);
-            ProcessNotification(name, json[envelope.Params]);
+            ProcessNotification(GetMethodName(json, envelope), json[envelope.Params]);
         }
     }
 
@@ -125,21 +129,44 @@ public sealed partial class JsonRpcConnection
         {
             // Nobody waits for an answer without an id, or for one that comes after the end of the call.
             if (!envelope.HasId || envelope.Id.Text is not null) return;
-            if (!_pending.TryGetValue(envelope.Id.Number, out call) || !call.IsSent || call.Method.IsOneWay) return;
-            RemovePending(call);
+            if (_pending.TryGetValue(envelope.Id.Number, out call))
+            {
+                if (!call.IsSent || call.Method.IsOneWay) return;
+                RemovePending(call);
+            }
+            else if (_abandonedStreamCalls is null || !_abandonedStreamCalls.Remove(envelope.Id.Number))
+            {
+                return;
+            }
         }
 
-        if (!envelope.IsValidAnswer) call.FailUnreadableAnswer();
-        else if (!envelope.HasError) call.Complete(json[envelope.Result]);
-        else if (ErrorReader.Read(json[envelope.Error], mayHaveRun: false, out _) is { } error) call.Fail(error);
-        else call.FailUnreadableAnswer();
+        if (!envelope.IsValidAnswer)
+        {
+            call?.FailUnreadableAnswer();
+
+            // It can be only too deep, and has still opened a stream.
+            if ((call is null || call.Method.IsStream) && !envelope.HasError) AbortLateStream(json[envelope.Result]);
+        }
+        else if (!envelope.HasError)
+        {
+            var result = json[envelope.Result];
+
+            // The call can also end at this moment, by its cancellation.
+            if (call is null || (!call.TryComplete(result) && call.Method.IsStream)) AbortLateStream(result);
+        }
+        else if (call is not null)
+        {
+            if (ErrorReader.Read(json[envelope.Error], mayHaveRun: false, out _) is { } error) call.FailByAnswer(error);
+            else call.FailUnreadableAnswer();
+        }
     }
 
     private void ProcessCall(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod served)
     {
         var method = served.Method;
         var call = new JsonRpcCall(this, method, envelope.HasId, envelope.Id);
-        switch (TryStart(call))
+        var result = TryStart(call);
+        switch (result)
         {
             case StartResult.Started:
                 break;
@@ -148,8 +175,8 @@ public sealed partial class JsonRpcConnection
             case StartResult.IdInUse:
                 Post(WriteError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "The id is in use")));
                 return;
-            case StartResult.TooManyCalls:
-                var exception = new JsonRpcException(JsonRpcErrorCodes.Exhausted, "Too many calls");
+            case StartResult.TooManyCalls or StartResult.TooManyStreams:
+                var exception = new JsonRpcException(JsonRpcErrorCodes.Exhausted, result == StartResult.TooManyStreams ? "Too many streams" : "Too many calls");
                 if (call.HasId) Post(WriteError(call.Id, exception));
                 else ReportFailure(method, exception);
                 return;
@@ -163,7 +190,7 @@ public sealed partial class JsonRpcConnection
             return;
         }
 
-        var activity = Options.IsTracingEnabled ? Tracing.Start(method, json[envelope.TraceParent], json[envelope.TraceState]) : null;
+        var activity = Options.IsTracingEnabled && !call.IsForStream ? Tracing.Start(method, json[envelope.TraceParent], json[envelope.TraceState]) : null;
         call.Invoke(served, json[envelope.Params], activity);
         if (activity is not null) Tracing.ClearCurrent();
     }
@@ -220,7 +247,19 @@ public sealed partial class JsonRpcConnection
         {
             if (_isClosing) return StartResult.Ended;
             if (call.HasId && _serviceCalls.ContainsKey(call.Id)) return StartResult.IdInUse;
-            if (_serviceCallCount >= Options.MaxCalls) return StartResult.TooManyCalls;
+            if (call.IsForStream)
+            {
+                _streamReadCount++;
+            }
+            else
+            {
+                if (_serviceCallCount - _streamReadCount >= Options.MaxCalls) return StartResult.TooManyCalls;
+                if (call.Method.IsStream)
+                {
+                    if (_streamCount >= Options.MaxStreams) return StartResult.TooManyStreams;
+                    _streamCount++;
+                }
+            }
 
             _serviceCallCount++;
             call.Next = _firstServiceCall;
@@ -243,6 +282,8 @@ public sealed partial class JsonRpcConnection
         {
             // Before the answer is sent, because the other side can make its next call at once.
             _serviceCallCount--;
+            if (call.IsForStream) _streamReadCount--;
+            else if (call.Method.IsStream && call.Stream is null) _streamCount--;
             if (call.HasId) _serviceCalls.Remove(call.Id);
             if (call.Previous is null) _firstServiceCall = call.Next;
             else call.Previous.Next = call.Next;
@@ -254,7 +295,7 @@ public sealed partial class JsonRpcConnection
                 isDropped = _hasEnded;
                 if (!isDropped) isSender = AddMessage(buffer);
             }
-            isLast = _hasEnded && _serviceCallCount == 0;
+            isLast = _hasEnded && !IsServing;
         }
 
         if (isDropped) answer.GetValueOrDefault().Release();
@@ -262,16 +303,19 @@ public sealed partial class JsonRpcConnection
         if (isLast) CompleteWhenDone();
     }
 
+    /// <summary>Cancels the methods that run, and ends the open streams.</summary>
     private void CancelServiceCalls()
     {
         List<JsonRpcCall>? calls = null;
+        ServedStream[]? streams = null;
         lock (_gate)
         {
             for (var call = _firstServiceCall; call is not null; call = call.Next) (calls ??= []).Add(call);
+            if (_streams is { Count: > 0 }) streams = [.. _streams.Values];
         }
 
-        if (calls is null) return;
-        foreach (var call in calls) call.CancelToken();
+        foreach (var call in calls ?? []) call.CancelToken();
+        foreach (var stream in streams ?? []) stream.End();
     }
 
     /// <summary>Gets a task to wait for when too many answers wait for the other side.</summary>

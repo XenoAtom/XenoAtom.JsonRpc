@@ -93,7 +93,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     public CancellationToken Closed => _closedSource.Token;
 
     /// <summary>
-    /// Gets a task that ends when the connection has ended and none of its service methods runs anymore.
+    /// Gets a task that ends when the connection has ended, none of its service methods runs anymore and their streams are disposed.
     /// It fails with a <see cref="JsonRpcException"/> when there is a reason: the one that the other side sent, a message that is not allowed, or an exception of the transport.
     /// </summary>
     public Task Completion => _completion.Task;
@@ -402,13 +402,13 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         CompleteWhenDone();
     }
 
-    /// <summary>Ends <see cref="Completion"/> when the transport is closed and no method of a service runs.</summary>
+    /// <summary>Ends <see cref="Completion"/> when the transport is closed, no method of a service runs and all its streams are disposed.</summary>
     private void CompleteWhenDone()
     {
         JsonRpcException? failure;
         lock (_gate)
         {
-            if (!_isTransportClosed || _serviceCallCount > 0) return;
+            if (!_isTransportClosed || IsServing) return;
             failure = _failure;
         }
 

@@ -22,6 +22,10 @@ public sealed class RobustnessTests
         """{"jsonrpc":"2.0","id":1,"result":{"now":"2026-12-22T18:00:00+00:00","isSynchronized":true}}""",
         """{"jsonrpc":"2.0","id":1,"error":{"code":-32010,"message":"Denied","data":{"permission":"test.hand/set"}}}""",
         """{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":7}}""",
+        """{"jsonrpc":"2.0","id":2,"result":{"token":7,"values":[1,2]}}""",
+        """{"jsonrpc":"2.0","id":9,"method":"test.stream/watch"}""",
+        """{"jsonrpc":"2.0","id":9,"method":"$/enumerator/next","params":{"token":1}}""",
+        """{"jsonrpc":"2.0","method":"$/enumerator/abort","params":{"token":1}}""",
         """{"jsonrpc":"2.0","method":"$/closed","params":{"code":-32010,"message":"Denied","data":{"permission":"a"},"last":17}}""",
     ];
 
@@ -73,8 +77,8 @@ public sealed class RobustnessTests
             var send = peer.SendAsync(message);
             var isJson = IsJson(message);
 
-            // Whatever is sent is JSON again, and each message has at most one answer. Before the end there is $/closed.
-            var answers = peer.Received.Where(answer => !answer.Contains("$/closed", StringComparison.Ordinal)).ToArray();
+            // Whatever is sent is JSON again, and each message has at most one answer. Before the end there is $/closed, and the stream of the client asks for more values.
+            var answers = peer.Received.Where(IsAnswer).ToArray();
             Assert.IsLessThanOrEqualTo(1, answers.Length, text);
             foreach (var answer in peer.Received) JsonDocument.Parse(answer).Dispose();
             Assert.IsEmpty(failures.Where(failure => failure.Exception is not JsonRpcException), text);
@@ -91,11 +95,16 @@ public sealed class RobustnessTests
                 Assert.IsTrue(send.IsCompletedSuccessfully, text);
                 peer.Received.Clear();
                 await peer.SendAsync("""{"jsonrpc":"2.0","id":50,"method":"test.hand/add","params":[1,2]}""");
-                Assert.AreEqual("""{"jsonrpc":"2.0","id":50,"result":3}""", peer.Take(), text);
+
+                // The stream of the client can ask for its next value on another thread at this moment, which then also sends the answer.
+                Assert.IsTrue(SpinWait.SpinUntil(() => peer.Received.Any(IsAnswer), Expect.Limit), text);
+                Assert.AreEqual("""{"jsonrpc":"2.0","id":50,"result":3}""", peer.Received.Single(IsAnswer), text);
             }
         }
         Assert.IsGreaterThan(1000, ended);
         Assert.IsLessThan(99_000, ended);
+
+        static bool IsAnswer(string message) => !message.Contains("\"method\"", StringComparison.Ordinal);
     }
 
     [TestMethod]
@@ -374,10 +383,12 @@ public sealed class RobustnessTests
     private static (JsonRpcConnection Connection, Peer Peer, ConcurrentQueue<JsonRpcFailure> Failures) Create()
     {
         var failures = new ConcurrentQueue<JsonRpcFailure>();
-        var (connection, peer) = Peer.Connect(new JsonRpcOptions { OnFailure = failures.Enqueue }, new HandWrittenService());
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { OnFailure = failures.Enqueue }, new object[] { new HandWrittenService(), new StreamService { Watch = static _ => new TestStream<int>() } });
 
-        // A call that waits for the answers above.
+        // A call and a stream that wait for the answers above, and an open stream of the service.
         _ = connection.GetClient<IHandWritten>().GetStateAsync(default);
+        _ = connection.GetClient<IStreams>().WatchAsync(default).GetAsyncEnumerator().MoveNextAsync();
+        _ = peer.SendAsync("""{"jsonrpc":"2.0","id":8,"method":"test.stream/watch"}""");
         peer.Received.Clear();
         return (connection, peer, failures);
     }

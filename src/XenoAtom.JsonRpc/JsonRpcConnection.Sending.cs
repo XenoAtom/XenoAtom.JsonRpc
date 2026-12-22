@@ -56,7 +56,7 @@ public sealed partial class JsonRpcConnection
         lock (_gate)
         {
             if (_hasEnded) return AddResult.Ended;
-            if (!isOneWay && _openCallCount >= Options.MaxCalls) return AddResult.TooManyCalls;
+            if (call.IsCounted && _openCallCount >= Options.MaxCalls) return AddResult.TooManyCalls;
 
             var id = _lastId + 1;
             message = new OutgoingMessage(call.Message.WithId(isOneWay ? null : id), call);
@@ -72,7 +72,7 @@ public sealed partial class JsonRpcConnection
             call.IsSent = isSender;
             Volatile.Write(ref call.Connection, this);
             _pending.Add(id, call);
-            if (!isOneWay) _openCallCount++;
+            if (call.IsCounted) _openCallCount++;
 
             if (isSender) _isSending = true;
             else Enqueue(message);
@@ -100,6 +100,7 @@ public sealed partial class JsonRpcConnection
             if (!IsPending(call)) return;
             RemovePending(call);
             if (!call.IsSent || call.Method.IsOneWay) return;
+            WatchForLateStream(call);
         }
         Post(MessageWriter.WriteCancel(id));
     }
@@ -222,7 +223,7 @@ public sealed partial class JsonRpcConnection
             if (!IsPending(call)) return;
             RemovePending(call);
         }
-        call.Complete(default);
+        call.TryComplete(default);
     }
 
     /// <summary>Ends the connection after it has read what the other side sent before. The buffer does not go back to the pool, because a receiver may still read it.</summary>
@@ -340,7 +341,7 @@ public sealed partial class JsonRpcConnection
     private void RemovePending(PendingCall call)
     {
         _pending.Remove(call.Id);
-        if (!call.Method.IsOneWay) _openCallCount--;
+        if (call.IsCounted) _openCallCount--;
         if (_pending.Count == 0 && _pending.Capacity > MaxIdleCapacity * 2) _pending.TrimExcess();
     }
 
@@ -428,7 +429,11 @@ public sealed partial class JsonRpcConnection
 
             if (expired is not null)
             {
-                foreach (var call in expired) RemovePending(call);
+                foreach (var call in expired)
+                {
+                    RemovePending(call);
+                    WatchForLateStream(call);
+                }
             }
 
             isPauseOver = IsOver(ref _pauseDue, now, ref next);

@@ -18,11 +18,17 @@ internal sealed class MessageWriter : IBufferWriter<byte>
 {
     private const int InitialCapacity = 1024;
 
+    /// <summary>The most bytes that <see cref="EndValues"/> adds.</summary>
+    internal const int MaxValuesTail = 20;
+
     [ThreadStatic]
     private static MessageWriter? t_cached;
 
     private byte[] _buffer = [];
     private int _length;
+
+    /// <summary>The token in an answer that opens a stream.</summary>
+    private Range _token;
 
     private MessageWriter()
     {
@@ -32,6 +38,9 @@ internal sealed class MessageWriter : IBufferWriter<byte>
 
     /// <summary>Gets the writer for the next value. Bytes that are written directly need a <see cref="Utf8JsonWriter.Flush"/> before them, and a <see cref="Utf8JsonWriter.Reset()"/> after them.</summary>
     internal Utf8JsonWriter Json { get; }
+
+    /// <summary>Gets how many bytes are written.</summary>
+    internal int Length => _length;
 
     /// <summary>Gets a writer with an empty buffer. A converter can make a call while a message is written, so this thread can use several at once.</summary>
     internal static MessageWriter Rent()
@@ -117,6 +126,84 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         json.WriteEndObject();
         json.Flush();
         writer.Append("}"u8);
+        return writer.Detach();
+    }
+
+    /// <summary>Begins an answer with values of a stream.</summary>
+    /// <param name="id">The id of the call.</param>
+    /// <param name="token">The token of the stream, for the answer that opens it.</param>
+    internal static MessageWriter BeginValues(in RequestId id, long? token)
+    {
+        var writer = Rent();
+        writer.AppendAnswerHead(id);
+        writer.Append(",\"result\":{"u8);
+        if (token is { } value)
+        {
+            var start = writer._length;
+            writer.Append("\"token\":"u8);
+            writer.AppendNumber(value);
+            writer.Append(","u8);
+            writer._token = start..writer._length;
+        }
+        writer.Append("\"values\":["u8);
+        return writer;
+    }
+
+    /// <summary>Adds a value. When this throws, <see cref="Truncate"/> removes what was written of it.</summary>
+    internal void AppendValue<T>(T value, JsonTypeInfo<T> type, bool isFirst)
+    {
+        if (!isFirst) Append(","u8);
+        Json.Reset();
+        JsonSerializer.Serialize(Json, value, type);
+        Json.Flush();
+    }
+
+    /// <summary>Removes what was written after a length.</summary>
+    internal void Truncate(int length)
+    {
+        _length = length;
+        Json.Reset();
+    }
+
+    /// <summary>Ends an answer that was begun with <see cref="BeginValues"/>.</summary>
+    /// <param name="isFirst">Whether it is the answer of the call that opened the stream.</param>
+    /// <param name="isLast">Whether the stream has ended.</param>
+    internal MessageBuffer EndValues(bool isFirst, bool isLast)
+    {
+        if (!isFirst)
+        {
+            Append(isLast ? "],\"finished\":true}}"u8 : "],\"finished\":false}}"u8);
+            return Detach();
+        }
+
+        if (isLast)
+        {
+            // Without a token there is nothing more to ask for.
+            var (start, length) = _token.GetOffsetAndLength(_length);
+            _buffer.AsSpan((start + length).._length).CopyTo(_buffer.AsSpan(start));
+            _length -= length;
+        }
+        Append("]}}"u8);
+        return Detach();
+    }
+
+    /// <summary>Writes the last answer of a stream that has no more values.</summary>
+    internal static MessageBuffer WriteNoValues(in RequestId id) => BeginValues(id, null).EndValues(isFirst: false, isLast: true);
+
+    /// <summary>Gives the writer back without a message.</summary>
+    internal void Drop() => Detach().Release();
+
+    /// <summary>Writes a call that has only the token of a stream, without its id. See <see cref="MessageBuffer.WithId"/>.</summary>
+    /// <param name="method">One of <see cref="EnumeratorMethods"/>.</param>
+    /// <param name="token">The token, as JSON.</param>
+    internal static MessageBuffer WriteTokenCall(JsonRpcMethodInfo method, ReadOnlySpan<byte> token)
+    {
+        var writer = Rent();
+        writer._length = MessageBuffer.MaxPrefixLength;
+        writer.Append(method.CallHead);
+        writer.Append("{\"token\":"u8);
+        writer.Append(token);
+        writer.Append("}}"u8);
         return writer.Detach();
     }
 
