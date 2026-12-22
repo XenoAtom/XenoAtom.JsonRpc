@@ -49,14 +49,16 @@ public sealed partial class JsonRpcConnection
     /// <summary>
     /// Adds a call and sends it, or leaves it to the thread that sends at this moment.
     /// </summary>
-    internal AddResult TryAdd(PendingCall call)
+    /// <param name="call">The call.</param>
+    /// <param name="canWait">Whether the call also waits after a failed send. It is never sent then, but ends with the other open calls, when the reason of the other side is known.</param>
+    internal AddResult TryAdd(PendingCall call, bool canWait)
     {
         OutgoingMessage message;
         bool isSender, isTimerNeeded;
         var maxAttachments = call.Message.Attachments is null ? 0 : GetMaxAttachments(call.Method);
         lock (_gate)
         {
-            if (_hasEnded) return AddResult.Ended;
+            if (_hasEnded && !(canWait && _canCallsWait && !_isTransportDisposed)) return AddResult.Ended;
             isSender = _isStarted && !_isSending && !_isClosing;
             var result = TryRegister(call, isSender, maxAttachments, out message);
             if (result != AddResult.Added) return result;

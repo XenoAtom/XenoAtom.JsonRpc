@@ -143,11 +143,16 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
         /// <summary>Makes one call for values: the one of the method, or one for the next values.</summary>
         private async Task AskAsync()
         {
-            JsonRpcConnection? ended = null;
             if (_token is { } token)
             {
-                var connection = _connection!;
-                var next = new PendingValues<T>(connection, EnumeratorMethods.Next, MessageWriter.WriteTokenCall(EnumeratorMethods.Next, token), _stream.Type, _stream.Method, _cancellationToken) { HasMoved = true, MayHaveRun = true };
+                var next = new PendingValues<T>(_connection!, EnumeratorMethods.Next, MessageWriter.WriteTokenCall(EnumeratorMethods.Next, token), _stream.Type, _stream.Method, _cancellationToken)
+                {
+                    HasMoved = true,
+                    MayHaveRun = true,
+
+                    // Otherwise the next connection can have the values at once.
+                    CanWait = !_stream.Method.IsIdempotent || _hasMoved,
+                };
                 next.Start();
                 try
                 {
@@ -166,12 +171,12 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
 
                 // The connection has ended. The stream begins again on the next one.
                 _hasMoved = true;
-                ended = connection;
             }
 
+            var isAgain = _isStarted;
             _isStarted = true;
-            var first = new PendingValues<T>(_stream.Provider, _stream.Method, MessageBuffer.FromArray(_stream.Call, _stream.Attachments is { } attachments ? new MessageAttachments(attachments) : null), _stream.Type, _stream.Method, _cancellationToken) { HasMoved = _hasMoved, MayHaveRun = ended is not null };
-            first.Start(ended);
+            var first = new PendingValues<T>(_stream.Provider, _stream.Method, MessageBuffer.FromArray(_stream.Call, _stream.Attachments is { } attachments ? new MessageAttachments(attachments) : null), _stream.Type, _stream.Method, _cancellationToken) { HasMoved = _hasMoved, MayHaveRun = isAgain };
+            first.Start();
             var firstValues = await first.Task.ConfigureAwait(false);
             _hasMoved = first.HasMoved;
             _connection = first.Connection;

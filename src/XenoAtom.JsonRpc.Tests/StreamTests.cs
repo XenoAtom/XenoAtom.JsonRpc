@@ -813,6 +813,34 @@ public sealed class StreamTests
     }
 
     [TestMethod]
+    public async Task NextWhileTheRestIsReadAfterAFailedSend()
+    {
+        var fails = false;
+        var transport = new TestTransport(_ => fails ? throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "EPIPE") : default);
+        var connection = new JsonRpcConnection(transport);
+        connection.Start();
+        var stream = new TestStream<int>();
+        stream.Send(5);
+        var next = new StreamPair(new StreamService { Watch = _ => stream });
+        var client = JsonRpcContract<IStreams>.Info.CreateClient(new Provider(() => connection.Closed.IsCancellationRequested ? next.ClientConnection : connection));
+        await using var count = client.CountAsync(1, default).GetAsyncEnumerator();
+        await using var watch = client.WatchAsync(default).GetAsyncEnumerator();
+        var moves = new[] { count.MoveNextAsync().AsTask(), watch.MoveNextAsync().AsTask() };
+        for (var id = 1; id <= 2; id++) transport.Deliver($$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{"token":{{{id}}},"values":[1]}}""");
+        await Task.WhenAll(moves).WaitAsync(Expect.Limit);
+        fails = true;
+        _ = connection.GetClient<HandWritten.IHandWritten>().SetTimeAsync(default, default);
+
+        // The idempotent one goes on at once, the other one waits for the reason.
+        Assert.IsTrue(await watch.MoveNextAsync().AsTask().WaitAsync(Expect.Limit));
+        Assert.AreEqual(5, watch.Current);
+        var move = count.MoveNextAsync().AsTask();
+        Assert.IsFalse(move.IsCompleted);
+        transport.Deliver("""{"jsonrpc":"2.0","method":"$/closed","params":{"code":-32010,"message":"Not you"}}""");
+        Assert.IsTrue((await Expect.ErrorAsync(JsonRpcErrorCodes.Denied, move)).MayHaveRun);
+    }
+
+    [TestMethod]
     public async Task IdempotentStreamGoesOnWithTheNextConnection()
     {
         var pairs = new List<StreamPair>();

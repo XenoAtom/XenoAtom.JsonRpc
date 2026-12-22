@@ -13,6 +13,7 @@ public interface IJsonRpcConnectionProvider
     /// Gets the connection for the next call. It must not wait. Any thread can call it.
     /// </summary>
     /// <returns>A connection. When it has ended, the provider is asked once more, and then the call fails with <see cref="JsonRpcErrorCodes.Unavailable"/>, or with the reason with which the other side has closed the connection. <see cref="JsonRpcConnection.Closed"/> tells early that a new one is needed.</returns>
+    /// <remarks>After a failure to send, the connection reads for up to one second what the other side sent before. When the provider still returns this connection, the call is not sent. It waits for that time and then gets the reason of the other side, if there is one.</remarks>
     /// <exception cref="JsonRpcException">There is no connection. The call fails with this exception.</exception>
     JsonRpcConnection GetConnection();
 }

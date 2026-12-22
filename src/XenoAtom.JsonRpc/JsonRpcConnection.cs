@@ -44,6 +44,9 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     /// <summary>Whether the connection ends because sending has failed. Then the other side can still give the reason.</summary>
     private bool _isFailureOfSend;
 
+    /// <summary>Whether calls that have no other connection wait here for that reason. Not after this side has closed.</summary>
+    private bool _canCallsWait;
+
     /// <summary>The last call of this side that the other side has started, or <see langword="null"/> when it did not tell.</summary>
     private long? _last;
 
@@ -253,6 +256,11 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             {
                 _isClosing = true;
                 _isFailureOfSend = mode == EndMode.ReadRest;
+                _canCallsWait = _isFailureOfSend;
+            }
+            else if (mode == EndMode.Tell)
+            {
+                _canCallsWait = false;
             }
         }
 
