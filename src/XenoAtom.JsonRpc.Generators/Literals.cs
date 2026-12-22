@@ -74,8 +74,8 @@ internal static class Literals
         if (type.Shape == TypeShape.Enum)
         {
             var symbol = parameter.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable ? nullable.TypeArguments[0] : parameter.Type;
-            var field = symbol is INamedTypeSymbol named ? FindField(named, value) : null;
-            return new DefaultValue($"({type.Code})({Convert.ToString(value, CultureInfo.InvariantCulture)})", field is null ? null : ToJson(Attributes.GetEnumJsonName(field)));
+            var number = Convert.ToString(value, CultureInfo.InvariantCulture);
+            return new DefaultValue($"({type.Code})({number})", symbol is INamedTypeSymbol named ? GetEnumJson(named, value) : number);
         }
 
         var code = value switch
@@ -95,6 +95,34 @@ internal static class Literals
         };
         return new DefaultValue(code, value is string s ? ToJson(s) : ToJson(value));
     }
+
+    /// <summary>
+    /// Gets the value of an enum as <c>JsonStringEnumConverter</c> writes it: its name, the names of its flags, or the number when it has none.
+    /// </summary>
+    private static string GetEnumJson(INamedTypeSymbol type, object value)
+    {
+        if (FindField(type, value) is { } field) return ToJson(Attributes.GetEnumJsonName(field));
+        var rest = ToBits(value);
+        var names = new List<string>();
+        if (rest != 0 && type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System", "FlagsAttribute")))
+        {
+            // Those with the highest value first, because they can combine others
+            foreach (var flag in type.GetMembers().OfType<IFieldSymbol>().Where(static field => field.HasConstantValue).OrderByDescending(static field => ToBits(field.ConstantValue!)))
+            {
+                var bits = ToBits(flag.ConstantValue!);
+                if ((bits & rest) == 0 || (bits & ~ToBits(value)) != 0) continue;
+                rest &= ~bits;
+                names.Insert(0, Attributes.GetEnumJsonName(flag));
+            }
+        }
+
+        return names.Count > 0 && rest == 0 ? ToJson(string.Join(", ", names)) : Convert.ToString(value, CultureInfo.InvariantCulture)!;
+    }
+
+    /// <summary>
+    /// Gets the bits of a value of an enum.
+    /// </summary>
+    public static ulong ToBits(object value) => value is ulong number ? number : unchecked((ulong)Convert.ToInt64(value, CultureInfo.InvariantCulture));
 
     /// <summary>
     /// Gets the field of an enum with a value.
@@ -126,7 +154,7 @@ internal static class Literals
     };
 
     // The generator also runs on .NET Framework (in Visual Studio), where "R" can lose the last digit, and the sign of -0.
-    private static string ToText(double value)
+    public static string ToText(double value)
     {
         if (value == 0) return 1 / value < 0 ? "-0" : "0";
         var text = value.ToString("R", CultureInfo.InvariantCulture);

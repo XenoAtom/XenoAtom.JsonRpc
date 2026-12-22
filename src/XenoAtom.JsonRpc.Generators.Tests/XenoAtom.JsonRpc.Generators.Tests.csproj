@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="HandWritten.generated.txt" LogicalName="HandWritten.generated.txt" />
+    <EmbeddedResource Include="Schemas\*.json" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- The tests compile with the generator of System.Text.Json and the reference assemblies that this SDK gives to every project. -->

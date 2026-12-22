@@ -213,6 +213,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             Shape = TypeShape.Enum,
             Documentation = GetSummary(type),
             Values = values.ToEquatableArray(),
+            HasZero = type.GetMembers().OfType<IFieldSymbol>().Any(static field => field.HasConstantValue && Literals.ToBits(field.ConstantValue!) == 0),
             IsFlags = type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System", "FlagsAttribute")),
         };
     }
