@@ -154,6 +154,7 @@ public sealed class StreamTests
     [TestMethod]
     [DataRow("""null""", false)]
     [DataRow("""[1]""", false)]
+    [DataRow("""{"now":1}""", false)]
     [DataRow("""{"token":7,"values":5}""", true)]
     [DataRow("""{"token":7,"values":[1,"a"]}""", true)]
     [DataRow("""{"values":[1,null],"token":7}""", true)]
