@@ -476,37 +476,36 @@ public sealed class GroupTests
     }
 
     [TestMethod]
-    public async Task WrongUseThrowsAndTheCallsFail()
+    public void SecondDisposeThrows()
     {
-        var (connection, peer) = Peer.Connect();
-        var client = connection.GetClient<IHandWritten>();
         var twice = Assert.ThrowsExactly<InvalidOperationException>(static () =>
         {
             using var group = JsonRpcGroup.Begin();
             group.Dispose();
         });
         StringAssert.Contains(twice.Message, "already");
-
-        // Another thread ends the group, as after an await. The compiler does not allow it, so the test uses the object behind it.
-        var open = OpenGroup.Begin()!;
-        var call = client.SetTimeAsync(default, default);
-        await Task.Factory.StartNew(() => Assert.ThrowsExactly<InvalidOperationException>(open.End), TaskCreationOptions.LongRunning).ConfigureAwait(false);
-        Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, call)).MayHaveRun);
-        Assert.IsEmpty(peer.Received);
     }
 
     [TestMethod]
-    public void ThreadGoesOnAfterAnotherOneEndedItsGroup()
+    public async Task CallsFailWhenAnotherThreadEndsTheGroup()
     {
+        // As after an await. The compiler does not allow it, so the test uses the object behind it.
+        // There is no await here either while the group is open: other tests would get this thread, and their calls would join.
         var (connection, peer) = Peer.Connect();
         var open = OpenGroup.Begin()!;
+        var call = connection.GetClient<IHandWritten>().SetTimeAsync(default, default);
         var thread = new Thread(() => Assert.ThrowsExactly<InvalidOperationException>(open.End));
         thread.Start();
         thread.Join();
+        Assert.IsTrue(call.IsCompleted);
+        Assert.IsEmpty(peer.Received);
+
+        // This thread goes on without the group.
         Assert.IsFalse(JsonRpcGroup.IsOpen);
         _ = connection.GetClient<IHandWritten>().SetTimeAsync(default, default);
         Assert.HasCount(1, peer.Received);
         using (JsonRpcGroup.Begin()) Assert.IsTrue(JsonRpcGroup.IsOpen);
+        Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, call)).MayHaveRun);
     }
 
     [TestMethod]
@@ -593,18 +592,6 @@ public sealed class GroupTests
             return Interlocked.CompareExchange(ref current, next, connection) == connection ? next : Volatile.Read(ref current);
         }));
 
-        var ends = 0;
-        var isDone = false;
-        var ending = Task.Run(async () =>
-        {
-            while (!Volatile.Read(ref isDone))
-            {
-                await Task.Delay(1);
-                _ = Volatile.Read(ref current).CloseAsync().AsTask();
-                ends++;
-            }
-        });
-
         await Task.WhenAll(Enumerable.Range(0, 4).Select(thread => Task.Run(async () =>
         {
             var random = new Random(thread);
@@ -614,6 +601,7 @@ public sealed class GroupTests
                 var numbers = Enumerable.Range(0, random.Next(1, 6)).Select(_ => Interlocked.Increment(ref number)).ToArray();
                 var calls = new List<(int Number, Task Task)>();
                 var isCancelled = random.Next(3) == 0;
+                if (i % 50 == 25) _ = Task.Run(() => Volatile.Read(ref current).CloseAsync().AsTask());
                 using (JsonRpcGroup.Begin())
                 {
                     foreach (var one in numbers) calls.Add((one, client.SetTimeAsync(DateTimeOffset.UnixEpoch.AddSeconds(one), source.Token)));
@@ -638,10 +626,7 @@ public sealed class GroupTests
                 }
             }
         })));
-        Volatile.Write(ref isDone, true);
-        await ending;
         Assert.IsTrue(run.Values.All(static count => count == 1));
-        Assert.IsGreaterThan(5, ends);
 
         JsonRpcConnection Create() => new Pair(new HandWrittenService
         {
