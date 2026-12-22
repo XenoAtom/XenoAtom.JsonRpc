@@ -313,6 +313,7 @@ public sealed partial class JsonRpcConnection
     private void EndCalls(bool areOneWayKept)
     {
         List<(PendingCall Call, bool HasNotRun)>? calls = null;
+        List<MessageBuffer>? answers = null;
         JsonRpcException? reason;
         bool isReasonOfOtherSide;
         lock (_gate)
@@ -344,13 +345,15 @@ public sealed partial class JsonRpcConnection
 
                 // A call that goes on keeps its buffer.
                 _queuedBytes -= message.Buffer.Length;
-                if (message.Call is null) message.Buffer.Release();
+                if (message.Call is null) (answers ??= []).Add(message.Buffer);
                 else if (message.Call.HasEnded) message.Call.OnMessageSent(message.Buffer);
             }
         }
 
-        if (calls is null) return;
-        foreach (var (call, hasNotRun) in calls) call.OnConnectionEnded(this, hasNotRun, reason, isReasonOfOtherSide);
+        foreach (var (call, hasNotRun) in calls ?? []) call.OnConnectionEnded(this, hasNotRun, reason, isReasonOfOtherSide);
+
+        // Not under the lock, because this disposes their attachments: code of the user, which can take its time.
+        foreach (var answer in answers ?? []) answer.Release();
     }
 
     /// <summary>Gets whether the call is an open one of this connection. It can have ended, or have gone to another connection. Under the lock.</summary>

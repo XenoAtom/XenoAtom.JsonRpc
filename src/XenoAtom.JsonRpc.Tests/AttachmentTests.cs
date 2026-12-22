@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Collections.Concurrent;
 using System.Text;
 
 namespace XenoAtom.JsonRpc.Tests;
@@ -283,6 +284,35 @@ public sealed class AttachmentTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task WaitingAnswersAreDisposedOutsideOfTheLock(bool isSendFailing)
+    {
+        // The disposal can wait for another thread, and this one can need the same connection.
+        var gate = new TaskCompletionSource();
+        var (one, two) = CreatePair();
+        var connection = new JsonRpcConnection(new SendTransport(one, (_, _) => new ValueTask(gate.Task)));
+        var disposals = new ConcurrentQueue<bool>();
+        connection.Serve<IFiles>(new FileService(_all) { Open = (_, _) => Task.FromResult(new[] { _all.Create("a", UseConnection) }) });
+        connection.Start();
+        for (var id = 1; id <= 3; id++) await two.SendAsync(Message($$$"""{"jsonrpc":"2.0","id":{{{id}}},"method":"test.files/open","params":[{"$fd":0}]}""", "a"), default);
+        await two.DisposeAsync();
+        if (isSendFailing) gate.SetException(new IOException());
+        try
+        {
+            await connection.Completion.WaitAsync(Expect.Limit);
+        }
+        catch (JsonRpcException)
+        {
+        }
+        gate.TrySetResult();
+        SpinWait.SpinUntil(() => disposals.Count == 3, Expect.Limit);
+        CollectionAssert.AreEqual(new[] { true, true, true }, disposals.ToArray());
+
+        void UseConnection() => disposals.Enqueue(Task.Run(() => { _ = connection.GetClient<IFiles>().PingAsync(default); }).Wait(TimeSpan.FromSeconds(3)));
+    }
+
+    [TestMethod]
     public async Task ValuesOfAStream()
     {
         var (service, _, client) = Connect();
@@ -482,7 +512,7 @@ public sealed class AttachmentTests
     /// <summary>Creates a message whose attachments stay here, as the transport copies them.</summary>
     private JsonRpcMessage Message(string json, params string[] names)
     {
-        var handles = names.Select(_all.Create).ToArray();
+        var handles = names.Select(name => _all.Create(name)).ToArray();
         _sent.AddRange(handles);
         return new JsonRpcMessage(Encoding.UTF8.GetBytes(json), handles);
     }
