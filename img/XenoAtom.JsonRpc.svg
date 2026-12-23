@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+  <title id="title">XenoAtom.JsonRpc</title>
+  <desc id="desc">A blue and an orange speech bubble that face each other. The gap between them is a curly brace: the one contract that both sides fit.</desc>
+  <!-- After a change, export the PNG: inkscape XenoAtom.JsonRpc.svg -o XenoAtom.JsonRpc.png -w 512 -h 512 -->
+  <defs>
+    <!-- The light comes from above, the same for both sides. -->
+    <linearGradient id="client" x1="60" y1="8" x2="190" y2="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5AD4FF"/>
+      <stop offset="0.45" stop-color="#2296FD"/>
+      <stop offset="1" stop-color="#1149D1"/>
+    </linearGradient>
+    <linearGradient id="service" x1="290" y1="8" x2="420" y2="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFBE42"/>
+      <stop offset="0.45" stop-color="#FF8A25"/>
+      <stop offset="1" stop-color="#F04424"/>
+    </linearGradient>
+    <!-- The contract: a brace that is cut out, so it has the color of any background.
+         Its spine (x = 240) and its point (y = 208) lie in the middle of a pixel at 16 x 16. -->
+    <mask id="contract" x="0" y="0" width="512" height="512" maskUnits="userSpaceOnUse">
+      <rect width="512" height="512" fill="#FFFFFF"/>
+      <path d="M158 -25L200 8C228 30 240 56 240 92V134C240 182 264 208 326 208C264 208 240 234 240 282V324C240 360 228 386 200 408L158 441" stroke="#000000" stroke-width="40" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+
+  <!-- Two bubbles that share the middle line of the brace. One is the mirror image of the other, except for this line. -->
+  <g mask="url(#contract)">
+    <path d="M200 8H120A108 108 0 0 0 12 116V300A108 108 0 0 0 64 392.35V500L148 408H200C228 386 240 360 240 324V282C240 234 264 208 326 208C264 208 240 182 240 134V92C240 56 228 30 200 8Z" fill="url(#client)"/>
+    <path d="M200 8H392A108 108 0 0 1 500 116V300A108 108 0 0 1 448 392.35V500L364 408H200C228 386 240 360 240 324V282C240 234 264 208 326 208C264 208 240 182 240 134V92C240 56 228 30 200 8Z" fill="url(#service)"/>
+  </g>
+</svg>
