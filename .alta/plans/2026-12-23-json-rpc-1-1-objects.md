@@ -70,7 +70,7 @@ public interface ISurface : IAsyncDisposable
 - [x] 2. **Generator:** parser, client and service of an object, `JRPC011`. No step runs again after a change in an unrelated file.
 - [x] 3. **Description:** OpenRPC, `rpc.discover`, comparison (`JRPC101` to `JRPC103`). `JsonRpcDynamicClient` fails with a clear error and disposes the attachment.
 - [x] 4. **Documentation and sample:** `doc/contracts.md`, `doc/connections.md`, `doc/messages.md`, `doc/transports.md`, `doc/contract-files.md`, `readme.md`, and an alarm in `HelloRpc`.
-- [ ] 5. **Benchmark:** a one-way call on an object costs the same as on a normal connection.
+- [x] 5. **Benchmark:** a one-way call on an object costs the same as on a normal connection (`ObjectBenchmarks`: 496 B on both, about 0.8 µs on both).
 - [ ] 6. **Reviews**, as for 1.0.
 - [ ] 7. **To `main`** after the tag 1.0.0, then the release 1.1.0.
 
@@ -78,6 +78,6 @@ public interface ISurface : IAsyncDisposable
 
 - [x] The instance is disposed exactly once after `DisposeAsync` of the client, a lost connection, the end of the first connection, a cancelled call whose answer arrives later, and an answer that cannot be sent (`ObjectTests`).
 - [x] After 1,000 objects nothing is left (`MemoryTests`).
-- [ ] The same with generated code, also with NativeAOT and trimming, without warnings.
+- [x] The same with generated code, also with NativeAOT and trimming, without warnings. A project outside of the repository uses the package for this.
 - [ ] All tests pass on Windows, on Linux and in the CI, with and without runtime async.
-- [ ] A one-way call on an object takes the same time and bytes as on a normal connection.
+- [x] A one-way call on an object takes the same time and bytes as on a normal connection.
