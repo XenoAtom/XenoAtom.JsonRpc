@@ -67,5 +67,6 @@ All tests must pass and docs must be updated before submitting.
 
 - Commits: commit after each self-contained logical step; imperative subject, < 72 chars; one logical change per commit; reference issues when relevant; don't delete unrelated local files.
 - Commit subjects must start with a dotnet-releaser autolabel prefix: `Breaking Change`, `Add`, `Fix`/`Bugfix`, `Enhance`/`Refactor`, `Improve Perf`, `Add`/`Improve`/`Fix`/`Update` followed by `ci`/`doc`/`test`/`example`/`translation`/`accessibility`, or `Update Depend...`/`Bump <dependency>` for dependencies. Put any GitHub issue reference at the end in parentheses, e.g. `Fix parser error (#18)`.
-- A push to `main` builds and tests. A version tag on `main` publishes the package: `git tag 1.2.3 && git push origin 1.2.3`.
+- A push to `main` builds and tests, except when it changes only `readme.md`, `doc/`, `img/` or `.alta/`.
+- A version tag on the newest commit of `main` publishes the package: `git tag 1.2.3 && git push origin 1.2.3`. Push nothing to `main` until its run has ended: dotnet-releaser refuses a commit that is no longer the newest one of the branch.
 - Checklist: each self-contained step is committed; build+tests pass; docs updated if behavior changed; public APIs have XML docs; changes covered by unit tests.
