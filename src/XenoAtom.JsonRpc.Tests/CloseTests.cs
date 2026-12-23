@@ -385,6 +385,63 @@ public sealed class CloseTests
         await peer.Closed.Task.WaitAsync(Expect.Limit);
     }
 
+    [TestMethod]
+    public async Task TimerCreatedWhileClosingIsDisposed()
+    {
+        var creating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var timers = new List<TrackedTimer>();
+        var time = new BlockingTimerProvider(creating, release, timers);
+
+        var connection = new JsonRpcConnection(_ => new ValueTask<IJsonRpcTransport>(new TaskCompletionSource<IJsonRpcTransport>().Task), new JsonRpcOptions { TimeProvider = time });
+        connection.Start();
+        var client = connection.GetClient<IHandWritten>();
+
+        // The call enters SetTimer and waits inside CreateTimer while the connection closes completely.
+        var calling = Task.Run(() => client.GetStateAsync(default));
+        try
+        {
+            await creating.Task.WaitAsync(Expect.Limit);
+            await connection.CloseAsync().AsTask().WaitAsync(Expect.Limit);
+            await connection.Completion.WaitAsync(Expect.Limit);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, calling);
+        Assert.HasCount(1, timers);
+        Assert.IsTrue(timers[0].IsDisposed);
+    }
+
+    private sealed class BlockingTimerProvider(TaskCompletionSource creating, ManualResetEventSlim release, List<TrackedTimer> timers) : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            creating.TrySetResult();
+            release.Wait(Expect.Limit);
+            var timer = new TrackedTimer();
+            lock (timers) timers.Add(timer);
+            return timer;
+        }
+    }
+
+    private sealed class TrackedTimer : ITimer
+    {
+        public bool IsDisposed;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => !Volatile.Read(ref IsDisposed);
+
+        public void Dispose() => Volatile.Write(ref IsDisposed, true);
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class SlowTransport(Task gate) : IJsonRpcTransport
     {
         public int DisposeCount;

@@ -594,12 +594,17 @@ public sealed partial class JsonRpcConnection
                 _timer.Change(TimeSpan.FromMilliseconds(delay), Timeout.InfiniteTimeSpan);
             }
 
+            bool isClosed;
             lock (_gate)
             {
                 if (version != _timerVersion) continue;
                 _isSettingTimer = false;
-                return;
+                isClosed = _isTransportClosed;
             }
+
+            // The end of the connection did not see a timer that was only created now.
+            if (isClosed) _timer?.Dispose();
+            return;
         }
     }
 
