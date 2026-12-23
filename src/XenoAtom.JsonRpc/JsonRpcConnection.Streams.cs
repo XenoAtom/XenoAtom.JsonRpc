@@ -106,7 +106,7 @@ public sealed partial class JsonRpcConnection
         _openStreamCount--;
     }
 
-    /// <summary>Gets whether code of a service still runs. Under the lock.</summary>
+    /// <summary>Gets whether something still runs that <see cref="Completion"/> waits for: code of a service, or an object. Under the lock.</summary>
     private bool IsServing => _serviceCallCount > 0 || _streamCount > 0 || _isDisposingInstance || _objects is not null || _openingObjectCount > 0;
 
     /// <summary>Remembers a call that has ended after it was sent, when its answer can open a stream. Under the lock.</summary>
