@@ -75,6 +75,9 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     /// <summary>Whether the message was given to the transport.</summary>
     internal bool IsSent;
 
+    /// <summary>Lets a call that has to wait keep only the memory that its message needs. Under the lock, and before the call has a connection: only a cancellation can read the message at the same time, and only its attachments, which stay.</summary>
+    internal void FitMessage() => Message = Message.FitCall();
+
     /// <summary>Sends the call. When this is not possible, the task fails.</summary>
     internal void Start()
     {

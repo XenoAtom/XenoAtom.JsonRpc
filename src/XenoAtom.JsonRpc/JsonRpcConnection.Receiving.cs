@@ -538,7 +538,7 @@ public sealed partial class JsonRpcConnection
         foreach (var group in _openGroups ?? [])
         {
             if (!group.TryTake(out var message)) continue;
-            if (areSent) Enqueue(new OutgoingMessage(message));
+            if (areSent) Enqueue(new OutgoingMessage(message.Fit()));
             else (dropped ??= []).Add(message);
         }
         _openGroups = null;
@@ -548,13 +548,13 @@ public sealed partial class JsonRpcConnection
     /// <summary>Gets a task to wait for when too many answers wait for the other side.</summary>
     private Task? Pause()
     {
-        if (Volatile.Read(ref _queuedBytes) <= Options.MaxQueuedBytes) return null;
+        if (Volatile.Read(ref _heldBytes) <= Options.MaxQueuedBytes) return null;
         Task pause;
         bool isTimerNeeded;
         lock (_gate)
         {
             // While the connection closes, the end has its own limit.
-            if (_queuedBytes <= Options.MaxQueuedBytes || _isClosing) return null;
+            if (_heldBytes <= Options.MaxQueuedBytes || _isClosing) return null;
             _pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _pauseDue = GetDue(Options.Deadline);
             pause = _pause.Task;
