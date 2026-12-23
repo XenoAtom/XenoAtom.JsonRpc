@@ -92,7 +92,7 @@ public sealed class ObjectTests
             {
                 var log = new List<string>();
                 var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static item => item);
-                var service = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = JsonRpcMemoryTransport.CreateObjectPair });
+                var service = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = static () => JsonRpcMemoryTransport.CreateObjectPair(1, static item => item) });
                 service.Serve<IDisplay>(new Display(log));
                 service.Start();
                 var connection = new JsonRpcConnection(two, new JsonRpcOptions { OpenObject = JsonRpcMemoryTransport.OpenObject });

@@ -49,6 +49,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
     /// <summary>
     /// Makes the connection of an object whose methods have no attachments, for <see cref="JsonRpcOptions.CreateObjectPair"/>. The other side opens it with <see cref="OpenObject"/>.
     /// </summary>
+    /// <remarks>An object that returns further objects needs the other overload. With this one, these methods fail with <see cref="JsonRpcErrorCodes.MethodNotFound"/>.</remarks>
     /// <returns>The transport of this side, and the end for the other side.</returns>
     public static (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair()
     {
