@@ -15,7 +15,12 @@ internal sealed class TestTransport(Func<JsonRpcMessage, ValueTask> send) : IJso
 
     public bool IsDisposed => _isDisposed;
 
+    public Func<int> GetMaxAttachments { get; init; } = static () => 0;
+
+    public int MaxAttachments => GetMaxAttachments();
+
     /// <summary>Lets the connection receive a message.</summary>
+    /// <remarks>It does not set the attachments, as the transport of another library can do.</remarks>
     public void Deliver(string json) => _incoming.Writer.TryWrite(json);
 
     /// <summary>Lets the connection receive the end, after the messages before it.</summary>
@@ -24,7 +29,7 @@ internal sealed class TestTransport(Func<JsonRpcMessage, ValueTask> send) : IJso
     public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) => send(message);
 
     public async ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken)
-        => await _incoming.Reader.WaitToReadAsync(CancellationToken.None).ConfigureAwait(false) && _incoming.Reader.TryRead(out var json) ? new JsonRpcMessage(Encoding.UTF8.GetBytes(json)) : null;
+        => await _incoming.Reader.WaitToReadAsync(CancellationToken.None).ConfigureAwait(false) && _incoming.Reader.TryRead(out var json) ? new JsonRpcMessage { Json = Encoding.UTF8.GetBytes(json) } : null;
 
     public ValueTask DisposeAsync()
     {

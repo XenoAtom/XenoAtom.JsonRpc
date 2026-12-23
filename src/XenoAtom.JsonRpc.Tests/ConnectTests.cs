@@ -240,6 +240,19 @@ public sealed class ConnectTests
     }
 
     [TestMethod]
+    public async Task TransportThatFailsAfterItsOpeningIsDisposed()
+    {
+        var transport = new TestTransport(static _ => ValueTask.CompletedTask) { GetMaxAttachments = static () => throw new IOException("lost") };
+        var connection = new JsonRpcConnection(_ => new ValueTask<IJsonRpcTransport>(transport));
+        var call = connection.GetClient<IHandWritten>().GetStateAsync(default);
+        connection.Start();
+        Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, call)).MayHaveRun);
+        var error = await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, connection.Completion);
+        Assert.AreEqual("lost", error.InnerException!.Message);
+        Assert.IsTrue(transport.IsDisposed);
+    }
+
+    [TestMethod]
     public async Task ClosedBeforeTheStart()
     {
         var attempt = new Attempt();

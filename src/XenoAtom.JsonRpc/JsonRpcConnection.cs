@@ -236,7 +236,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     /// <summary>Opens the transport, and then starts to read and sends the calls that wait.</summary>
     private async Task ConnectAsync(Func<CancellationToken, ValueTask<IJsonRpcTransport>> connect)
     {
-        IJsonRpcTransport transport;
+        IJsonRpcTransport? transport = null;
         int maxAttachments;
         try
         {
@@ -248,6 +248,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             // An error with a code is an answer to all calls, as when the other side refuses them.
             var reason = exception as JsonRpcException;
             End(reason ?? new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection could not be opened.", exception), reason, EndMode.Dispose);
+            if (transport is not null) await DisposeUnusedAsync(transport).ConfigureAwait(false);
             return;
         }
 
@@ -268,6 +269,16 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
 
         if (isTooLate)
         {
+            await DisposeUnusedAsync(transport).ConfigureAwait(false);
+            return;
+        }
+
+        foreach (var call in refused ?? []) call.Refuse(AddResult.TooManyAttachments);
+        _ = ReadAsync();
+        SendQueue();
+
+        static async Task DisposeUnusedAsync(IJsonRpcTransport transport)
+        {
             try
             {
                 await transport.DisposeAsync().ConfigureAwait(false);
@@ -276,12 +287,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             {
                 // Nobody waits for it anymore.
             }
-            return;
         }
-
-        foreach (var call in refused ?? []) call.Refuse(AddResult.TooManyAttachments);
-        _ = ReadAsync();
-        SendQueue();
     }
 
     /// <summary>
