@@ -448,7 +448,8 @@ public sealed partial class JsonRpcConnection
     /// <returns>Whether this thread has to send the message now.</returns>
     private bool AddToGroup(GroupAnswer group, in MessageBuffer answer, out MessageBuffer message)
     {
-        var added = answer.Fit();
+        // The last one leaves at once.
+        var added = group.OpenCount == 1 ? answer : answer.Fit();
 
         // Those that wait leave before an answer that does not fit into their message, and all of them when the groups and the queue hold too much together.
         var isSender = group.TryTakeFull(added, out message) && AddMessage(message);
