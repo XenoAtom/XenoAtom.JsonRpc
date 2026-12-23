@@ -4,6 +4,8 @@
 
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
+using XenoAtom.JsonRpc.Generated;
 
 namespace XenoAtom.JsonRpc.Tests;
 
@@ -261,6 +263,24 @@ public sealed class AttachmentTests
         // The method ping has none.
         Assert.AreEqual(3, JsonRpcContract<IFiles>.Info.MaxAttachments);
         Assert.AreEqual(0, JsonRpcContract<IStreams>.Info.MaxAttachments);
+    }
+
+    [TestMethod]
+    public async Task OlderClientRefusesAnswersAboveItsPublishedAttachmentLimit()
+    {
+        var (_, connection, _) = Connect();
+        using var folder = _all.Create("folder");
+        var error = await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, CallWithOlderLimit());
+        Assert.Contains("only 1", error.Message);
+
+        Task<Handle[]> CallWithOlderLimit()
+        {
+            var method = new JsonRpcMethodInfo("test.files/open", JsonRpcMethodFlags.None, "folder") { MaxAttachments = 1 };
+            var request = new JsonRpcRequest(connection, method, default);
+            request.Json.WritePropertyName("folder");
+            JsonSerializer.Serialize(request.Json, folder, JsonRpcTypes.Attachment(new HandleConverter()));
+            return request.SendAsync(JsonRpcTypes.Attachment(new HandlesConverter()));
+        }
     }
 
     [TestMethod]

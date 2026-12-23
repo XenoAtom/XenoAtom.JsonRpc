@@ -73,7 +73,7 @@ A type that is used in both directions must follow both columns.
 | `[Idempotent]` removed | Breaks, because clients send the call again |
 | `[Deadline]` added, changed or removed | Compatible |
 | Between a call, a stream and `[OneWay]` | Breaks |
-| `MaxAttachments` higher | Compatible |
+| `MaxAttachments` higher | Breaks when an answer of an existing method can now have more attachments than before, because an older client refuses it. This is so for a type with more of them than the old maximum, for a list of them, and for each stream with attachments. Otherwise compatible |
 | `MaxAttachments` lower | Breaks |
 
 "Compatible" still needs a higher `Minor`. Changes of the documentation, or of the order of methods, members and enum values, need nothing. A new parameter must be the last one before the `CancellationToken`, otherwise it moves the others.

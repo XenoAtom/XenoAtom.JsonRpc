@@ -206,6 +206,43 @@ public sealed class ContractComparerTests
             Compare(numericZero, namedZero));
     }
 
+    [TestMethod]
+    [DataRow("Task<Fd[]>", true)]
+    [DataRow("IAsyncEnumerable<Fd[]>", true)]
+    [DataRow("Task<Answer>", true)]
+    [DataRow("Task<Shape>", true)]
+    [DataRow("IAsyncEnumerable<Fd>", true)]
+    [DataRow("Task<Three>", true)]
+    [DataRow("Task", false)]
+    [DataRow("Task<Fd>", false)]
+    [DataRow("Task<Two>", false)]
+    public void HigherMaximumBreaksWhenAnAnswerCanHaveMoreAttachments(string result, bool isBreaking)
+    {
+        var source = Source.Replace("Task OpenAsync", result + " OpenAsync") + """
+            public sealed record Two(Fd First, Fd? Second);
+            public sealed record Three(Two First, Two Second);
+            """;
+        if (result == "Task<Answer>") source = source.Replace("public required string Text", "public Fd[] Files { get; set; } = []; public required string Text");
+        if (result == "Task<Shape>") source = source.Replace("Circle(double Radius)", "Circle(Three Files)");
+        source = source.Replace("public sealed partial class Json", "[JsonSerializable(typeof(Fd[])), JsonSerializable(typeof(Two)), JsonSerializable(typeof(Three))] public sealed partial class Json");
+        var published = OpenRpcTests.Describe(source).Json;
+        var current = OpenRpcTests.Describe(source.Replace("MaxAttachments = 2", "MaxAttachments = 3").Replace("Minor = 2", "Minor = 3")).Json;
+
+        CollectionAssert.AreEqual(
+            new[] { isBreaking ? $"breaking: MaxAttachments is 3 and was 2, and an answer of 'test/{(result == "Task<Shape>" ? "shape" : result == "Task<Answer>" ? "get" : "open")}' can have more than an older client accepts" : "compatible: MaxAttachments is 3 and was 2" },
+            Compare(published, current));
+        CollectionAssert.AreEqual(isBreaking ? new[] { "JRPC101" } : [], PublishedContract.Check(published, current).Select(static error => error.Code).ToArray());
+    }
+
+    [TestMethod]
+    public void HigherMaximumForANewMethodIsCompatible()
+    {
+        var current = OpenRpcTests.Describe(Source.Replace("Task OpenAsync", "Task<Fd> NewAsync(CancellationToken cancellationToken); Task OpenAsync")
+            .Replace("MaxAttachments = 2", "MaxAttachments = 3").Replace("Minor = 2", "Minor = 3")).Json;
+
+        Assert.IsEmpty(PublishedContract.Check(s_published.Value, current));
+    }
+
     /// <summary>A newer version of this library can write more into a description.</summary>
     [TestMethod]
     public void UnknownContentIsNoChange()

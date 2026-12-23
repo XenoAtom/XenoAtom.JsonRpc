@@ -42,7 +42,8 @@ internal sealed class ContractChange(bool isBreaking, string text, string[] plac
 /// Permission new, or another name                     | breaking: callers do not have it
 /// Permission gone, or other arguments                 | compatible
 /// MaxAttachments lower                                | breaking
-/// MaxAttachments higher                               | compatible
+/// MaxAttachments higher, and an answer can have more  | breaking: an older client refuses it
+/// MaxAttachments higher otherwise                     | compatible
 /// Parameter gone, renamed, or at another position     | breaking      | -
 /// Parameter new, with a default value                 | compatible    | -
 /// Parameter new, without a default value              | breaking      | -
@@ -113,10 +114,8 @@ internal sealed class ContractComparer
 
     private void CompareContract()
     {
-        var (oldAttachments, newAttachments) = (GetMaxAttachments(_old), GetMaxAttachments(_new));
-        if (oldAttachments != newAttachments) Add(newAttachments < oldAttachments, $"MaxAttachments is {newAttachments} and was {oldAttachments}");
-
         var newMethods = _new.GetProperty("methods").EnumerateArray().ToDictionary(GetName, StringComparer.Ordinal);
+        CompareMaxAttachments(newMethods);
         foreach (var method in _old.GetProperty("methods").EnumerateArray())
         {
             var name = GetName(method);
@@ -128,6 +127,44 @@ internal sealed class ContractComparer
 
         _place = [];
         foreach (var name in _new.GetProperty("methods").EnumerateArray().Select(GetName).Where(newMethods.ContainsKey)) Add(false, $"the method '{name}' is new");
+    }
+
+    private void CompareMaxAttachments(Dictionary<string, JsonElement> newMethods)
+    {
+        var (oldMaximum, newMaximum) = (GetMaxAttachments(_old), GetMaxAttachments(_new));
+        if (oldMaximum == newMaximum) return;
+
+        // An older client refuses an answer with more attachments than its own maximum.
+        var larger = newMaximum < oldMaximum ? null : _old.GetProperty("methods").EnumerateArray().Select(GetName).FirstOrDefault(name => newMethods.TryGetValue(name, out var method) && CanAnswerHaveMore(method, oldMaximum));
+        Add(newMaximum < oldMaximum || larger is not null, $"MaxAttachments is {newMaximum} and was {oldMaximum}{(larger is null ? "" : $", and an answer of '{larger}' can have more than an older client accepts")}");
+    }
+
+    /// <summary>Gets whether an answer of a method in the new contract can have more attachments than a maximum.</summary>
+    private bool CanAnswerHaveMore(JsonElement method, int maximum)
+    {
+        if (!method.TryGetProperty("result", out var result)) return false;
+        var count = Count(result.GetProperty("schema"));
+
+        // An answer of a stream can have several values.
+        return count > maximum || (count > 0 && HasFlag(method, "x-stream"));
+
+        // No type of a contract contains itself, so this ends.
+        long Count(JsonElement schema)
+        {
+            var type = new TypeUse(schema);
+            if (type.Element is { } element) return Count(element) > 0 ? int.MaxValue : 0;
+            if (type.Name is null) return 0;
+            var definition = GetSchema(_new, type.Name);
+            return GetTypeKind(definition) switch
+            {
+                Attachment => 1,
+                Object => CountMembers(definition),
+                DerivedTypes => definition.GetProperty("oneOf").EnumerateArray().Max(CountMembers),
+                _ => 0,
+            };
+        }
+
+        long CountMembers(JsonElement type) => type.GetProperty("properties").EnumerateObject().Sum(member => Count(member.Value));
     }
 
     private void CompareMethod(string name, JsonElement oldMethod, JsonElement newMethod)
