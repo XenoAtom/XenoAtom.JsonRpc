@@ -109,7 +109,7 @@ public sealed class AcmePermissionAttribute(string name, string reason) : JsonRp
 }
 ```
 
-The generator does not run your constructor. It takes the arguments of the parameters that are called `name` and `version`. So these names are needed, and a constructor that changes the name (`"acme." + name`) has no effect. The other arguments of a permission are copied into the description of the contract.
+The generator does not run your constructor. It takes the arguments of the parameters that are called `name` and `version`. So these names are needed, and each constructor passes both on unchanged: `"acme." + name` is an error. A constructor cannot set `Json`, `Minor` or `MaxAttachments` either. The other arguments of a permission are copied into the description of the contract.
 
 ## Types
 
@@ -274,7 +274,7 @@ The permission belongs to the contract and not to its version. It is `sample.doo
 
 | Code | Problem | What to do |
 | :--- | :--- | :--- |
-| `JRPC001` | A name or a version is not valid, or an attribute of your own has no parameter `name` or `version` | See [Names](#names). The major version begins with 1, the minor version with 0. |
+| `JRPC001` | A name or a version is not valid, or the generator cannot read an attribute of your own | See [Names](#names) and [Attributes of your own](#attributes-of-your-own). The major version begins with 1, the minor version with 0. |
 | `JRPC002` | Two methods of a contract, or two contracts of a project with the same version, have the same name. For contracts, upper and lower case make no difference. | Rename one |
 | `JRPC003` | Something is not possible in a contract, for example a property, a generic method or another return type | See [The interface](#the-interface) |
 | `JRPC004` | The last parameter is not a `CancellationToken`, or there are two | Add one at the end |

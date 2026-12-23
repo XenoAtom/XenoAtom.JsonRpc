@@ -19,6 +19,7 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
     internal const string ContractStep = "Contract";
     internal const string NameStep = "Name";
     internal const string DiagnosticStep = "Diagnostic";
+    internal const string AttributeStep = "Attribute";
 
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -68,6 +69,12 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
             .SelectMany(static (items, _) => items.Distinct())
             .WithTrackingName(DiagnosticStep);
         context.RegisterSourceOutput(diagnostics, static (output, diagnostic) => output.ReportDiagnostic(diagnostic.ToDiagnostic()));
+
+        var attributeDiagnostics = context.SyntaxProvider
+            .CreateSyntaxProvider(AttributeChecker.IsCandidate, AttributeChecker.Check)
+            .SelectMany(static (items, _) => items)
+            .WithTrackingName(AttributeStep);
+        context.RegisterSourceOutput(attributeDiagnostics, static (output, diagnostic) => output.ReportDiagnostic(diagnostic.ToDiagnostic()));
     }
 
     /// <summary>Finds the items with a name that another one has too, without a difference between upper and lower case.</summary>

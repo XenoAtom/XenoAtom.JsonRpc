@@ -61,9 +61,15 @@ public sealed class IncrementalTests
         public sealed partial class ClockJson : JsonSerializerContext;
         """;
 
+    /// <summary>Attributes with an error for each kind of constructor and for a property.</summary>
+    private const string OwnAttributes = """
+        public class AcmeContractAttribute(string name, int version) : JsonRpcContractAttribute("acme." + name, (version));
+        public class TeamContractAttribute : AcmeContractAttribute { public TeamContractAttribute(string name, int version) : base(name: name, 1) { this.Minor = 1; } }
+        """;
+
     private const string Other = "public class Other { public int Method() { return 1; } }";
 
-    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.NameStep, JsonRpcGenerator.DiagnosticStep];
+    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.NameStep, JsonRpcGenerator.DiagnosticStep, JsonRpcGenerator.AttributeStep];
 
     /// <summary>Runs the generator before and after an edit in the file with a text.</summary>
     private static (GeneratorRunResult Before, GeneratorRunResult After) Edit(string[] sources, string text, string replacement)
@@ -118,6 +124,19 @@ public sealed class IncrementalTests
         Assert.HasCount(1, before.Diagnostics);
         Assert.HasCount(1, after.Diagnostics);
         AssertNothingChanged(before, after);
+    }
+
+    [TestMethod]
+    public void EditElsewhereKeepsTheErrorsOfAttributes()
+    {
+        var (before, after) = Edit([Contract, Types, Context, OwnAttributes, Other], "return 1;", "return 2;");
+        Assert.HasCount(3, before.Diagnostics);
+        Assert.HasCount(3, after.Diagnostics);
+        AssertNothingChanged(before, after);
+
+        (before, after) = Edit([Contract, Types, Context, OwnAttributes, Other], "\"acme.\" + name", "name");
+        Assert.HasCount(2, after.Diagnostics);
+        Assert.AreSame(before.GeneratedSources.Single().SourceText, after.GeneratedSources.Single().SourceText);
     }
 
     /// <summary>The error of a contract with the name of another one, which appears and goes with the other one.</summary>
@@ -187,7 +206,7 @@ public sealed class IncrementalTests
     [TestMethod]
     public void ModelsHoldNothingOfTheCompiler()
     {
-        var result = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.Compile(Contract, Types, Context + "[JsonRpcContract(\"\", 1)] public interface IBroken { }")).GetRunResult().Results[0];
+        var result = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.Compile(Contract, Types, Context + "[JsonRpcContract(\"\", 1)] public interface IBroken { }", OwnAttributes)).GetRunResult().Results[0];
 
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
         foreach (var step in s_steps)
@@ -220,7 +239,7 @@ public sealed class IncrementalTests
     [TestMethod]
     public void HalfTypedCodeNeverThrows()
     {
-        var source = Contract + "\n" + Types + "\n" + Context;
+        var source = Contract + "\n" + OwnAttributes + "\n" + Types + "\n" + Context;
         var tokens = GeneratorHost.Parse(source, "Source.cs").GetRoot().DescendantTokens().Where(static token => token.Span.Length > 0).Select(static token => token.Span).ToArray();
         var original = GeneratorHost.Compile(source);
         Assert.IsGreaterThan(250, tokens.Length);

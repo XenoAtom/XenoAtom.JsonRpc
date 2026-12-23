@@ -60,6 +60,60 @@ public sealed class DiagnosticTests
         Assert.Contains("'name'", messages[1]);
     }
 
+    /// <summary>The first class is the attribute of Melody. The errors of a contract come where it uses an attribute.</summary>
+    [TestMethod]
+    [DataRow("public sealed class MyContractAttribute(string name, int version) : JsonRpcContractAttribute(name, version);")]
+    [DataRow("public sealed class MyContractAttribute(int version, string name) : JsonRpcContractAttribute(version: (version), name: name!) { public string Team { get; set; } = name; }")]
+    [DataRow("public class MyContractAttribute : JsonRpcContractAttribute { public MyContractAttribute(string name) : this(name, 1) { } public MyContractAttribute(string name, int version) : base(name, version) => Team = name; public string Team { get; set; } }")]
+    [DataRow("public class MyContractAttribute(string name, Versions version) : JsonRpcContractAttribute(name, (int)version); public enum Versions { One = 1 }")]
+    [DataRow("public abstract class BaseAttribute(string name, int version) : JsonRpcContractAttribute(name, version); public sealed class MyContractAttribute(string name, int version, string team) : BaseAttribute(name, version) { public string Team => team; }")]
+    [DataRow("public sealed class MyPermissionAttribute(string text, string name) : JsonRpcPermissionAttribute(name) { public string Text { get; } = text; public string Version { get; set; } = text + name; }")]
+    [DataRow("public sealed class OtherAttribute(string name, int version) : Attribute { public string Name => name + version; }")]
+    [DataRow("public class Named(string name) { public string Name => name; } public sealed class OtherAttribute(string name) : Named(name + 1);")]
+    public void DerivedAttributeThatPassesItsParameters(string source)
+    {
+        GeneratorHost.ExpectErrors(source);
+    }
+
+    [TestMethod]
+    [DataRow("public sealed class MyContractAttribute(string name, int version) : JsonRpcContractAttribute({|JRPC001:\"acme.\" + name|}, version);")]
+    [DataRow("public sealed class MyContractAttribute(string name, int version) : JsonRpcContractAttribute({|JRPC001:version: 2|}, {|JRPC001:name: name.Trim()|});")]
+    [DataRow("public sealed class MyContractAttribute(string name, string version) : JsonRpcContractAttribute({|JRPC001:version|}, {|JRPC001:name.Length|});")]
+    [DataRow("public sealed class MyContract(string name, int version) : JsonRpcContractAttribute({|JRPC001:$\"acme.{name}\"|}, version);")]
+    [DataRow("public sealed class MyContractAttribute : JsonRpcContractAttribute { public MyContractAttribute(string name, int version) : base({|JRPC001:name += \"a\"|}, version) { } }")]
+    [DataRow("public sealed class MyContractAttribute : JsonRpcContractAttribute { public MyContractAttribute(string name, int version) : base(name, version) { } public MyContractAttribute(string name, bool isNew) : this({|JRPC001:name + \"a\"|}, 1) { } }")]
+    [DataRow("public abstract class BaseAttribute(string team) : JsonRpcContractAttribute(\"acme.\" + team, 1); public sealed class MyContractAttribute({|JRPC001:string name|}, {|JRPC001:int version|}) : BaseAttribute(name) { public int V => version; }")]
+    [DataRow("public abstract class BaseAttribute() : JsonRpcContractAttribute(\"acme\", 1); public sealed class MyContractAttribute : BaseAttribute { public MyContractAttribute({|JRPC001:string name|}, {|JRPC001:int version|}) { } }")]
+    [DataRow("public class BaseAttribute<T>(string name, int version) : JsonRpcContractAttribute(name, version); public sealed class MyContract(string name, int version) : BaseAttribute<int>({|JRPC001:name + 1|}, version);")]
+    [DataRow("public sealed class MyPermissionAttribute(string name) : JsonRpcPermissionAttribute({|JRPC001:\"acme.\" + name|});")]
+    public void DerivedAttributeThatChangesItsParameters(string source)
+    {
+        var messages = GeneratorHost.ExpectErrors(source);
+        foreach (var message in messages) Assert.Contains("unchanged", message);
+    }
+
+    [TestMethod]
+    public void DerivedAttributeThatSetsAProperty()
+    {
+        var messages = GeneratorHost.ExpectErrors("""
+            public sealed class MyContractAttribute : JsonRpcContractAttribute
+            {
+                public MyContractAttribute(string name, int version) : base(name, version)
+                {
+                    {|JRPC001:Minor = 2|};
+                    if (version > 1) {|JRPC001:this.Json = typeof(string)|};
+                    {|JRPC001:MaxAttachments += 1|};
+                    Team = name;
+                }
+
+                public string Team { get; set; }
+            }
+            """);
+        Assert.Contains("'Minor'", messages[0]);
+        Assert.Contains("'Json'", messages[1]);
+        Assert.Contains("'MaxAttachments'", messages[2]);
+    }
+
     [TestMethod]
     public void TwoMethodsWithTheSameName()
     {

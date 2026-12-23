@@ -11,7 +11,8 @@ namespace XenoAtom.JsonRpc.Generators;
 /// </summary>
 internal static class Attributes
 {
-    private const string Library = "XenoAtom.JsonRpc";
+    /// <summary>The namespace of the attributes of this library.</summary>
+    public const string Library = "XenoAtom.JsonRpc";
     private const string JsonSerialization = "System.Text.Json.Serialization";
 
     /// <summary>Checks the name of a type that is not nested.</summary>
