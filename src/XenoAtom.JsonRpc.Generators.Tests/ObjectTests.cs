@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Reflection;
+using System.Text.Json;
+using XenoAtom.JsonRpc.Build;
 
 namespace XenoAtom.JsonRpc.Generators.Tests;
 
@@ -230,5 +232,23 @@ public sealed class ObjectTests
         OpenRpcTests.AssertJson("""{"anyOf":[{"$ref":"#/components/schemas/ISurface"},{"type":"null"}]}""", description.GetProperty("methods")[1].GetProperty("result").GetProperty("schema"));
         OpenRpcTests.AssertJson("""{"name":"test.display.v2/surface.createChild","paramStructure":"either","params":[],"result":{"name":"result","schema":{"$ref":"#/components/schemas/ISurface"}},"x-object":"test.display.v2/surface"}""",
             description.GetProperty("methods")[7]);
+    }
+
+    [TestMethod]
+    [DataRow("[OneWay] Task PresentAsync", "Task PresentAsync", "breaking: the method 'test.display.v2/surface.present' is a call and was a notification")]
+    [DataRow("Task<ISurface> CreateChildAsync(CancellationToken cancellationToken);", "", "breaking: the method 'test.display.v2/surface.createChild' is gone")]
+    [DataRow("Task<ISurface> CreateChildAsync", "Task NewAsync(CancellationToken cancellationToken); Task<ISurface> CreateChildAsync", "compatible: the method 'test.display.v2/surface.new' is new")]
+    [DataRow("int image", "string image", "breaking: the parameter 'image' of 'test.display.v2/surface.present' has the type 'string' and had 'integer, minimum -2147483648, maximum 2147483647'")]
+    [DataRow("Task<ISurface> CreateAsync", "Task<ISurface?> CreateAsync", "breaking: the result of 'test.display.v2/create' can be null and could not")]
+    [DataRow("Task<ISurface> CreateAsync", "Task<Size> CreateAsync", "breaking: the type 'Size' is an object and was an object with a connection of its own")]
+    [DataRow("Task<ISurface> CreateAsync", "Task<Outer.IClipboard> CreateAsync", "compatible: the type 'ISurface' is 'IClipboard' now", "breaking: the object 'test.display.v2/clipboard' was 'test.display.v2/surface'")]
+    [DataRow("MaxAttachments = 1", "MaxAttachments = 2", "compatible: MaxAttachments is 2 and was 1")]
+    [DataRow("One surface.", "A surface.")]
+    public void ChangesOfAnObject(string text, string replacement, params string[] expected)
+    {
+        Assert.Contains(text, Contract);
+        using var published = JsonDocument.Parse(OpenRpcTests.Describe(Contract).Json);
+        using var current = JsonDocument.Parse(OpenRpcTests.Describe(Contract.Replace(text, replacement)).Json);
+        CollectionAssert.AreEquivalent(expected, ContractComparer.Compare(published.RootElement, current.RootElement).Select(static change => (change.IsBreaking ? "breaking: " : "compatible: ") + change.Text).ToArray());
     }
 }

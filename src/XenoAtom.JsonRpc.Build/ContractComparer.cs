@@ -65,6 +65,7 @@ internal sealed class ContractChange(bool isBreaking, string text, string[] plac
 /// Another discriminator                               | breaking      | breaking
 /// Type with another name and the same JSON            | compatible, because generated clients use the name
 /// Attachment with another name                        | breaking, because its JSON is not known
+/// Object with a connection of its own, another name   | -             | breaking, as for its methods, which have this name
 /// Documentation, order of methods, members and values | no change
 /// </code>
 /// <para>
@@ -157,7 +158,7 @@ internal sealed class ContractComparer
             var definition = GetSchema(_new, type.Name);
             return GetTypeKind(definition) switch
             {
-                Attachment => 1,
+                Attachment or ConnectedObject => 1,
                 Object => CountMembers(definition),
                 DerivedTypes => definition.GetProperty("oneOf").EnumerateArray().Max(CountMembers),
                 _ => 0,
@@ -279,6 +280,10 @@ internal sealed class ContractComparer
             if (oldName != newName) Add(oldKind == Attachment, $"the type '{oldName}' is '{newName}' now");
             if (oldKind == Object) CompareMembers(newName, oldType, newType, isAnswer);
             else if (oldKind == DerivedTypes) CompareDerivedTypes(newName, oldType, newType, isAnswer);
+            else if (oldKind == ConnectedObject)
+            {
+                if (!AreEqual(oldType, newType, "x-object")) Add(true, $"the object '{GetText(newType, "x-object")}' was '{GetText(oldType, "x-object")}'");
+            }
             else if (oldKind != Attachment)
             {
                 CompareValues(newName, GetNames(oldType, oldKind == Enum ? "enum" : "x-flags"), GetNames(newType, oldKind == Enum ? "enum" : "x-flags"), "value", isAnswer);
@@ -370,9 +375,11 @@ internal sealed class ContractComparer
     private const string Enum = "an enum";
     private const string Flags = "an enum with [Flags]";
     private const string Attachment = "an attachment";
+    private const string ConnectedObject = "an object with a connection of its own";
 
     private static string GetTypeKind(JsonElement schema) =>
         HasFlag(schema, "x-attachment") ? Attachment :
+        schema.TryGetProperty("x-object", out _) ? ConnectedObject :
         schema.TryGetProperty("x-flags", out _) ? Flags :
         schema.TryGetProperty("enum", out _) ? Enum :
         schema.TryGetProperty("oneOf", out _) ? DerivedTypes : Object;
