@@ -39,6 +39,9 @@ internal sealed class ReceivedAttachments(JsonRpcConnection connection, IEnumera
         return part;
     }
 
+    /// <summary>Leaves an attachment that was taken to its new owner, also when reading the message fails later.</summary>
+    internal void ForgetTaken(IDisposable item) => _taken.RemoveAll(taken => ReferenceEquals(taken, item));
+
     /// <summary>Disposes also those that were taken, because the code that would get them never does.</summary>
     /// <param name="start">The first one, in the order in which they were taken.</param>
     internal void DisposeTaken(int start = 0)

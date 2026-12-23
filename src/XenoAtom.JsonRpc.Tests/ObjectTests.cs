@@ -4,6 +4,8 @@
 
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
+using XenoAtom.JsonRpc.Generated;
 
 namespace XenoAtom.JsonRpc.Tests;
 
@@ -600,6 +602,84 @@ public sealed class ObjectTests
             disposing.TrySetResult();
             await release;
             await inner.DisposeAsync();
+        }
+    }
+
+    /// <summary>The library disposes the attachment, until there is a transport that owns it. After that, it disposes the transport.</summary>
+    [TestMethod]
+    [DataRow("no attachment", 0)]
+    [DataRow("no position", 0)]
+    [DataRow("other position", 0)]
+    [DataRow("no transport", 0)]
+    [DataRow("transport", 1)]
+    [DataRow("client", 1)]
+    public async Task AnswerThatCannotBeOpenedLeavesNothingBehind(string fault, int expectedTransports)
+    {
+        var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static item => item);
+        int attachmentDisposals = 0, transportDisposals = 0;
+        await using var connection = new JsonRpcConnection(one, new JsonRpcOptions
+        {
+            OpenObject = attachment => fault == "no transport" ? null! : new OwningTransport(attachment, isFailing: fault == "transport", () => Interlocked.Increment(ref transportDisposals)),
+        });
+        connection.Start();
+
+        var call = fault == "client" ? new RoomsWithoutClient.Client(connection).OpenAsync(default) : connection.GetClient<IRooms>().OpenAsync("a", default);
+        await two.ReceiveAsync(int.MaxValue, default).AsTask().WaitAsync(Expect.Limit);
+        var result = fault switch { "no position" => "{}", "other position" => """{"$object":1}""", _ => """{"$object":0}""" };
+        IDisposable[] attachments = fault == "no attachment" ? [] : [new Attachment(() => Interlocked.Increment(ref attachmentDisposals))];
+        await two.SendAsync(new JsonRpcMessage(Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","id":1,"result":{{result}}}"""), attachments), default);
+        await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, call);
+
+        // Completion would wait for an object that is still open.
+        var closing = connection.CloseAsync();
+        await two.DisposeAsync();
+        await closing.AsTask().WaitAsync(Expect.Limit);
+        await connection.Completion.WaitAsync(Expect.Limit);
+        Assert.AreEqual(expectedTransports, Volatile.Read(ref transportDisposals));
+        Assert.AreEqual(attachments.Length, Volatile.Read(ref attachmentDisposals));
+    }
+
+    private sealed class Attachment(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
+
+    private sealed class OwningTransport(IDisposable attachment, bool isFailing, Action onDispose) : IJsonRpcTransport
+    {
+        private readonly TaskCompletionSource<JsonRpcMessage?> _end = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int MaxAttachments => isFailing ? throw new InvalidOperationException("No limit.") : 0;
+
+        public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) => default;
+
+        public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken) => new(_end.Task);
+
+        public ValueTask DisposeAsync()
+        {
+            onDispose();
+            attachment.Dispose();
+            _end.TrySetResult(null);
+            return default;
+        }
+    }
+
+    /// <summary>A contract whose objects have no client, which a generated one always has.</summary>
+    private sealed class RoomsWithoutClient() : JsonRpcContractInfo<IRoom>("test.rooms/room", 1, 0, "")
+    {
+        private static readonly JsonRpcMethodInfo s_open = new("test.rooms/open", JsonRpcMethodFlags.Object) { MaxAttachments = 1 };
+        private static readonly RoomsWithoutClient s_info = new();
+
+        public override IReadOnlyList<JsonRpcMethodInfo> Methods => [];
+
+        public override string Description => "{}";
+
+        public override IRoom CreateClient(IJsonRpcConnectionProvider provider) => throw new InvalidOperationException("No client.");
+
+        public override void Invoke(IRoom service, int method, ref Utf8JsonReader json, JsonRpcCall call) => throw new NotSupportedException();
+
+        internal sealed class Client(IJsonRpcConnectionProvider provider) : JsonRpcClient(provider)
+        {
+            internal Task<IRoom> OpenAsync(CancellationToken cancellationToken) => Begin(s_open, cancellationToken).SendObjectAsync(s_info);
         }
     }
 }

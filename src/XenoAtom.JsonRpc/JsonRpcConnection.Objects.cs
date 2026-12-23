@@ -82,10 +82,15 @@ public sealed partial class JsonRpcConnection
     internal T OpenObject<T>(JsonRpcContractInfo<T> contract, IDisposable attachment) where T : class
     {
         var transport = Options.OpenObject!(attachment) ?? throw new InvalidOperationException($"{nameof(JsonRpcOptions.OpenObject)} returned no transport.");
+        // It is part of the transport now. The caller of this method disposes only what is still taken when this fails.
+        JsonRpcAttachments.Received!.ForgetTaken(attachment);
+
         JsonRpcConnection connection;
+        T client;
         try
         {
             connection = new JsonRpcConnection(transport, this, instance: null);
+            client = contract.CreateClient(connection);
         }
         catch (Exception)
         {
@@ -94,7 +99,7 @@ public sealed partial class JsonRpcConnection
         }
 
         StartObject(connection);
-        return contract.CreateClient(connection);
+        return client;
     }
 
     /// <summary>Disposes an object of a service. The caller is on the context.</summary>
