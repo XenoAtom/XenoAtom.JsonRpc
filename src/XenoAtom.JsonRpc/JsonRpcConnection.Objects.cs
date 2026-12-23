@@ -121,8 +121,14 @@ public sealed partial class JsonRpcConnection
     /// <returns><see langword="false"/> when there are too many.</returns>
     private bool TryTakeObjectPlace()
     {
-        if (Interlocked.Increment(ref _root._objectCount) <= Options.MaxObjects) return true;
-        FreeObjectPlace();
+        // Never more than the limit, also not for a moment: another call would then be refused although a place is free.
+        var count = Volatile.Read(ref _root._objectCount);
+        while (count < Options.MaxObjects)
+        {
+            var previous = Interlocked.CompareExchange(ref _root._objectCount, count + 1, count);
+            if (previous == count) return true;
+            count = previous;
+        }
         return false;
     }
 
