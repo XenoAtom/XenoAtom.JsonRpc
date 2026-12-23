@@ -16,11 +16,22 @@ internal static class AttributeChecker
 {
     private const string Suffix = "Attribute";
 
-    /// <summary>Finds the classes that can be an attribute by their name. To ask for the symbol of each class with a base would slow down every edit.</summary>
+    /// <summary>
+    /// Finds the classes that can be an attribute by their name or by the one of their base. To ask for the symbol of each class with a base would take more than 20 µs for each of them after every edit.
+    /// So the only one that is missed has another name, and an alias for its base or its base in another part.
+    /// </summary>
     public static bool IsCandidate(SyntaxNode node, CancellationToken cancellationToken) =>
-        node is ClassDeclarationSyntax { BaseList.Types: { Count: > 0 } types } type && (HasSuffix(type.Identifier) || HasSuffix(types[0].Type.GetLastToken()) || types[0].Type is GenericNameSyntax);
+        node is ClassDeclarationSyntax type && (HasSuffix(type.Identifier) || (type.BaseList?.Types.FirstOrDefault()?.Type is { } first && HasSuffix(GetName(first))));
 
     private static bool HasSuffix(SyntaxToken name) => name.ValueText.EndsWith(Suffix, StringComparison.Ordinal);
+
+    private static SyntaxToken GetName(TypeSyntax type) => type switch
+    {
+        QualifiedNameSyntax qualified => qualified.Right.Identifier,
+        AliasQualifiedNameSyntax qualified => qualified.Name.Identifier,
+        SimpleNameSyntax name => name.Identifier,
+        _ => default,
+    };
 
     /// <summary>Checks the constructors in one declaration of a class.</summary>
     public static EquatableArray<DiagnosticModel> Check(GeneratorSyntaxContext context, CancellationToken cancellationToken)
@@ -34,7 +45,7 @@ internal static class AttributeChecker
         var diagnostics = new DiagnosticBag();
         if (declaration.ParameterList is { } parameters)
         {
-            var call = declaration.BaseList!.Types[0] as PrimaryConstructorBaseTypeSyntax;
+            var call = declaration.BaseList?.Types.FirstOrDefault() as PrimaryConstructorBaseTypeSyntax;
             CheckArguments(parameters, call?.ArgumentList, call is null ? null : model.GetSymbolInfo(call, cancellationToken).Symbol);
         }
 
@@ -42,11 +53,18 @@ internal static class AttributeChecker
         {
             var call = constructor.Initializer;
             CheckArguments(constructor.ParameterList, call?.ArgumentList, call is null ? null : model.GetSymbolInfo(call, cancellationToken).Symbol);
-            foreach (var assignment in constructor.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+            foreach (var node in constructor.DescendantNodes())
             {
-                if (model.GetSymbolInfo(assignment.Left, cancellationToken).Symbol is IPropertySymbol property && Attributes.Is(property.ContainingType, Attributes.Library, "JsonRpcContractAttribute"))
+                var target = node switch
                 {
-                    diagnostics.Report(Diagnostics.PropertySetInConstructor, assignment.GetLocation(), declaration.Identifier.ValueText, property.Name);
+                    AssignmentExpressionSyntax assignment => assignment.Left,
+                    PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PreIncrementExpression or (int)SyntaxKind.PreDecrementExpression } change => change.Operand,
+                    PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PostIncrementExpression or (int)SyntaxKind.PostDecrementExpression } change => change.Operand,
+                    _ => null,
+                };
+                if (target is not null && model.GetSymbolInfo(target, cancellationToken).Symbol is IPropertySymbol property && Attributes.Is(property.ContainingType, Attributes.Library, "JsonRpcContractAttribute"))
+                {
+                    diagnostics.Report(Diagnostics.PropertySetInConstructor, node.GetLocation(), declaration.Identifier.ValueText, property.Name);
                 }
             }
         }

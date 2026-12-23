@@ -115,6 +115,34 @@ public sealed class DiagnosticTests
     }
 
     [TestMethod]
+    public void DerivedAttributeConstructorsInAnotherPartialDeclaration()
+    {
+        var messages = GeneratorHost.ExpectErrors("""
+            public sealed partial class MyContractAttribute : JsonRpcContractAttribute;
+            """, """
+            public sealed partial class MyContractAttribute
+            {
+                public MyContractAttribute(string name, int version) : base({|JRPC001:"prefix." + name|}, version)
+                {
+                    {|JRPC001:Minor = 2|};
+                    {|JRPC001:MaxAttachments++|};
+                }
+            }
+            """);
+        Assert.Contains("unchanged", messages[0]);
+        Assert.Contains("'Minor'", messages[1]);
+        Assert.Contains("'MaxAttachments'", messages[2]);
+    }
+
+    [TestMethod]
+    [DataRow("using Base = XenoAtom.JsonRpc.JsonRpcContractAttribute; public sealed class MyContractAttribute(string name, int version) : Base({|JRPC001:\"prefix.\" + name|}, version);")]
+    [DataRow("namespace Acme { public class BaseAttribute<T>(string name, int version) : JsonRpcContractAttribute(name, version); } public sealed class MyContract(string name, int version) : Acme.BaseAttribute<int>({|JRPC001:\"prefix.\" + name|}, version);")]
+    public void DerivedAttributeBaseCanBeAliasedOrQualified(string source)
+    {
+        Assert.Contains("unchanged", GeneratorHost.ExpectErrors(source).Single());
+    }
+
+    [TestMethod]
     public void TwoMethodsWithTheSameName()
     {
         GeneratorHost.ExpectErrors($$"""
