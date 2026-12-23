@@ -284,9 +284,12 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     {
         if (!isAbstract) Report(type, type, "a type with [JsonDerivedType] must be abstract or an interface");
         var values = new HashSet<string>(StringComparer.Ordinal);
+        var types = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         foreach (var attribute in type.GetAttributes().Where(static attribute => Attributes.Is(attribute.AttributeClass, JsonSerialization, "JsonDerivedTypeAttribute")))
         {
             if (Attributes.GetArgument(attribute, 0) is not INamedTypeSymbol derived) continue;
+            if (derived.IsAbstract || derived.TypeKind == TypeKind.Interface) Report(type, derived, "a derived type cannot be abstract or an interface");
+            if (!types.Add(derived)) Report(type, derived, "a derived type cannot be registered more than once");
             var value = attribute.ConstructorArguments.Length > 1 ? Literals.ToJson(attribute.ConstructorArguments[1]) : "null";
             if (value == "null") Report(type, derived, "its [JsonDerivedType] needs the text or the number that identifies it");
             else if (!values.Add(value)) Report(type, derived, $"another [JsonDerivedType] also has the value {value}");

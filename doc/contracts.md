@@ -192,7 +192,7 @@ public sealed record Circle(double Radius) : Shape;
 public sealed record Rectangle(double Width, double Height) : Shape;
 ```
 
-The base type is abstract or an interface. Each derived type has a text or a number that identifies it. In JSON it is the member `$type`: `{"$type":"circle","radius":2}`. `[JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]` gives it another name.
+The base type is abstract or an interface. Each derived type must be concrete and registered once, with a unique text or number that identifies it. In JSON it is the member `$type`: `{"$type":"circle","radius":2}`. `[JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]` gives it another name.
 
 ## Attachments
 

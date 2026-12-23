@@ -2,6 +2,9 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Reflection;
+using System.Text.Json;
+
 namespace XenoAtom.JsonRpc.Generators.Tests;
 
 /// <summary>
@@ -244,6 +247,22 @@ public sealed class TypeTests
     [DataRow("[JsonDerivedType(typeof(Text), 1)] public interface Part; public sealed class Text : Part { public Part? {|JRPC005:Value|} { get; set; } }", "contains itself")]
     public void DerivedTypes(string types, string expected)
     {
+        Assert.Contains(expected, ExpectError("public sealed class Request { public Part? Part { get; set; } } " + types));
+    }
+
+    [TestMethod]
+    [DataRow("[JsonDerivedType(typeof(Text), 1)] public abstract class {|JRPC005:Part|}; [JsonDerivedType(typeof(Leaf), 2)] public abstract class Text : Part; public sealed class Leaf : Text;", "cannot be abstract")]
+    [DataRow("[JsonDerivedType(typeof(Text), 1), JsonDerivedType(typeof(Text), 2)] public abstract class {|JRPC005:Part|}; public sealed class Text : Part;", "more than once")]
+    public void DerivedTypesMustBeUsableByTheSerializer(string types, string expected)
+    {
+        // Confirm that these declarations compile but fail when System.Text.Json first uses them.
+        var compilation = GeneratorHost.Compile(types.Replace("{|JRPC005:Part|}", "Part"));
+        using var stream = new MemoryStream();
+        var result = compilation.Emit(stream);
+        Assert.IsTrue(result.Success, string.Join("\n", result.Diagnostics));
+        var part = Assembly.Load(stream.ToArray()).GetType("Part", throwOnError: true)!;
+        Assert.ThrowsExactly<InvalidOperationException>(() => JsonSerializer.Serialize((object?)null, part));
+
         Assert.Contains(expected, ExpectError("public sealed class Request { public Part? Part { get; set; } } " + types));
     }
 }
