@@ -397,8 +397,8 @@ public sealed class CloseTests
         connection.Start();
         var client = connection.GetClient<IHandWritten>();
 
-        // The call enters SetTimer and waits inside CreateTimer while the connection closes completely.
-        var calling = Task.Run(() => client.GetStateAsync(default));
+        // The call enters SetTimer and waits inside CreateTimer while the connection closes completely. On a thread of its own, because it blocks: the pool belongs to all tests.
+        var calling = Task.Factory.StartNew(() => client.GetStateAsync(default), default, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
         try
         {
             await creating.Task.WaitAsync(Expect.Limit);
