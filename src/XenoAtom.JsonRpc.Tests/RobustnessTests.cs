@@ -56,6 +56,8 @@ public sealed class RobustnessTests
         var ended = 0;
         for (var i = 0; i < 100_000; i++)
         {
+            // Each connection leaves some work to the pool of threads. This waits until it is done, otherwise the tests beside this one wait behind thousands of items, longer than their deadlines.
+            if (i % 100 == 0) await Task.Yield();
             var bytes = Encoding.UTF8.GetBytes(s_messages[random.Next(s_messages.Length)]).ToList();
             for (var change = random.Next(1, 4); change > 0; change--)
             {
