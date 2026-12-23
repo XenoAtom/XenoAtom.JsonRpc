@@ -145,6 +145,23 @@ public sealed class ObjectTests
     }
 
     [TestMethod]
+    public void ParametersCannotHideObjectMetadata()
+    {
+        GeneratorHost.GenerateValid(GeneratorHost.Compile($$"""
+            [JsonRpcContract("test", 1, MaxAttachments = 1)]
+            public interface ITest
+            {
+                Task<IThing> OpenAsync(int Object_thing, int Object_thing_2, {{Token}});
+            }
+            [JsonRpcObject]
+            public interface IThing : IAsyncDisposable
+            {
+                ValueTask<IThing?> OpenAsync(string Object_thing, {{Token}});
+            }
+            """));
+    }
+
+    [TestMethod]
     public void NamesAndFlags()
     {
         var file = GeneratorHost.GenerateValid(GeneratorHost.Compile(Contract)).Single().Value.Replace("global::XenoAtom.JsonRpc.Generated.", "");

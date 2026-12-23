@@ -380,11 +380,13 @@ internal sealed class ContractWriter
             Method = method;
             Info = "s_method_" + method.ShortWireName;
             Invoke = "Invoke_" + method.ShortWireName;
-            var used = new HashSet<string>(s_reserved.Append(Info).Concat(method.Parameters.Select(static parameter => parameter.Name)), StringComparer.Ordinal);
+            var reserved = new HashSet<string>(s_reserved, StringComparer.Ordinal) { Info };
+            if (method.Result is { Shape: TypeShape.ConnectedObject } result)
+                reserved.Add(GetObjectClass(writer._contract.Objects.First(item => item.Interface == result.Code).Name));
+            var used = new HashSet<string>(reserved.Concat(method.Parameters.Select(static parameter => parameter.Name)), StringComparer.Ordinal);
             foreach (var parameter in method.Parameters)
             {
-                var isReserved = parameter.Name == Info || s_reserved.Contains(parameter.Name);
-                var identifier = isReserved ? Names.MakeUnique(parameter.Name, used) : Names.ToIdentifier(parameter.Name);
+                var identifier = reserved.Contains(parameter.Name) ? Names.MakeUnique(parameter.Name, used) : Names.ToIdentifier(parameter.Name);
                 var type = parameter.Type with { CanBeNull = false }; // The generated code handles null itself
                 Parameters.Add(new ParameterCode(parameter, identifier, type.IsSimple ? "" : writer.GetTypeInfo(type, TypeUsage.Request)));
             }
