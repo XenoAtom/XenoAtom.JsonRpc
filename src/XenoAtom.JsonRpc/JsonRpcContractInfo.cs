@@ -40,11 +40,29 @@ public abstract class JsonRpcContractInfo
     /// <summary>Gets the methods, in the order of the interface.</summary>
     public abstract IReadOnlyList<JsonRpcMethodInfo> Methods { get; }
 
+    /// <summary>
+    /// Gets how many attachments a message of this contract can have: the highest <see cref="JsonRpcMethodInfo.MaxAttachments"/> of its methods. A transport can use it to refuse more of them before it receives them.
+    /// </summary>
+    public int MaxAttachments
+    {
+        get
+        {
+            var methods = Methods;
+            var result = 0;
+            for (var i = 0; i < methods.Count; i++) result = Math.Max(result, methods[i].MaxAttachments);
+            return result;
+        }
+    }
+
     /// <summary>Gets the description of the contract, an <see href="https://spec.open-rpc.org/">OpenRPC</see> document in JSON.</summary>
     public abstract string Description { get; }
 
     /// <inheritdoc />
     public override string ToString() => $"{Name} {Version}.{Minor}";
+
+    /// <summary>Creates what a connection needs to serve an object.</summary>
+    /// <returns>The methods in the order of <see cref="Methods"/>, or <see langword="null"/> when the object does not implement the interface.</returns>
+    internal abstract ServedMethod[]? CreateServedMethods(object service);
 }
 
 /// <summary>
@@ -81,4 +99,12 @@ public abstract class JsonRpcContractInfo<T> : JsonRpcContractInfo where T : cla
     /// <param name="call">The call.</param>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public abstract void Invoke(T service, int method, ref Utf8JsonReader json, JsonRpcCall call);
+
+    internal sealed override ServedMethod[]? CreateServedMethods(object service)
+    {
+        if (service is not T typed) return null;
+        var methods = new ServedMethod[Methods.Count];
+        for (var i = 0; i < methods.Length; i++) methods[i] = new ServedMethod<T>(this, i, typed);
+        return methods;
+    }
 }

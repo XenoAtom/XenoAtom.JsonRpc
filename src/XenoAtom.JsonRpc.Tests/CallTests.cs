@@ -331,6 +331,26 @@ public sealed class CallTests
     }
 
     [TestMethod]
+    public async Task ContractsOfAListAreServed()
+    {
+        var (one, two) = JsonRpcMemoryTransport.CreatePair();
+        var service = new JsonRpcConnection(one);
+        foreach (var (contract, fake) in new (JsonRpcContractInfo, object)[] { (JsonRpcContract<IHandWritten>.Info, new HandWrittenService()), (JsonRpcContract<IStreams>.Info, new StreamService()) })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => service.Serve(contract, "no service"));
+            service.Serve(contract, fake);
+            Assert.ThrowsExactly<InvalidOperationException>(() => service.Serve(contract, fake));
+        }
+        Assert.ThrowsExactly<ArgumentNullException>(() => service.Serve(null!, new HandWrittenService()));
+        Assert.ThrowsExactly<ArgumentNullException>(() => service.Serve(JsonRpcContract<IHandWritten>.Info, null!));
+        service.Start();
+        var client = new JsonRpcConnection(two);
+        client.Start();
+        Assert.AreEqual(3, await client.GetClient<IHandWritten>().AddAsync(1, 2));
+        await client.GetClient<IStreams>().PingAsync(default);
+    }
+
+    [TestMethod]
     public async Task IdInUseIsAnError()
     {
         var gate = new TaskCompletionSource<State>();

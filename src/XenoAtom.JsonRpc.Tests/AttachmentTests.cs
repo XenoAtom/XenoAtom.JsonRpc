@@ -227,6 +227,14 @@ public sealed class AttachmentTests
     }
 
     [TestMethod]
+    public void ContractTellsItsMostAttachments()
+    {
+        // The method ping has none.
+        Assert.AreEqual(3, JsonRpcContract<IFiles>.Info.MaxAttachments);
+        Assert.AreEqual(0, JsonRpcContract<IStreams>.Info.MaxAttachments);
+    }
+
+    [TestMethod]
     public async Task CallWithTooManyAttachments()
     {
         foreach (var pair in new[] { JsonRpcMemoryTransport.CreatePair(), JsonRpcMemoryTransport.CreatePair(1, static handle => ((Handle)handle).Copy()) })

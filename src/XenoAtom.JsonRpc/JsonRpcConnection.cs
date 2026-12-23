@@ -126,16 +126,29 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     public void Serve<T>(T service) where T : class
     {
         ArgumentNullException.ThrowIfNull(service);
-        var contract = JsonRpcContract<T>.Info;
-        var methods = contract.Methods;
+        Serve(JsonRpcContract<T>.Info, service);
+    }
+
+    /// <summary>
+    /// Offers a contract that is only known when the program runs, for example from a list of services. Otherwise it is <see cref="Serve{T}(T)"/>.
+    /// </summary>
+    /// <param name="contract">The contract. See <see cref="JsonRpcContract{T}.Info"/>.</param>
+    /// <param name="service">The object that does the work. It implements the interface of the contract.</param>
+    /// <exception cref="ArgumentException">The object does not implement the interface of the contract.</exception>
+    /// <exception cref="InvalidOperationException">The connection has started, or it already serves this contract.</exception>
+    public void Serve(JsonRpcContractInfo contract, object service)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        ArgumentNullException.ThrowIfNull(service);
+        var methods = contract.CreateServedMethods(service) ?? throw new ArgumentException($"{service.GetType()} does not implement the interface of the contract '{contract}'.", nameof(service));
         lock (_gate)
         {
             if (_isStarted || _isClosing) throw new InvalidOperationException("A contract can only be served before the connection starts.");
             foreach (var method in methods)
             {
-                if (_methods.ContainsKey(method.NameUtf8)) throw new InvalidOperationException($"The connection already serves the method {method.Name}.");
+                if (_methods.ContainsKey(method.Method.NameUtf8)) throw new InvalidOperationException($"The connection already serves the method {method.Method.Name}.");
             }
-            for (var i = 0; i < methods.Count; i++) _methods.Add(methods[i].NameUtf8, new ServedMethod<T>(contract, i, service));
+            foreach (var method in methods) _methods.Add(method.Method.NameUtf8, method);
 
             if (_discover is null)
             {
