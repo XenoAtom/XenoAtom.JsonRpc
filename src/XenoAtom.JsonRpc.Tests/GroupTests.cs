@@ -239,6 +239,31 @@ public sealed class GroupTests
     }
 
     [TestMethod]
+    [DataRow(false, 600)]
+    [DataRow(true, 600)]
+    [DataRow(false, 1200)]
+    public async Task QueuedGroupCountsAllItsBytes(bool hasQueuedCall, int firstLength)
+    {
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxQueuedBytes = 1024 }, isStarted: false);
+        await using var lifetime = connection;
+        var client = connection.GetClient<IHandWritten>();
+        var queued = hasQueuedCall ? client.LogAsync("queued", null, default).AsTask() : Task.CompletedTask;
+        Task first, second;
+        using (JsonRpcGroup.Begin())
+        {
+            first = client.LogAsync(new string('a', firstLength), null, default).AsTask();
+            second = client.LogAsync(new string('b', 600), null, default).AsTask();
+        }
+
+        Assert.IsTrue(second.IsFaulted, "The second call exceeds the queued-byte limit.");
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Exhausted, second);
+        Assert.IsFalse(first.IsCompleted);
+        connection.Start();
+        await Task.WhenAll(queued, first).WaitAsync(Expect.Limit);
+        Assert.HasCount(hasQueuedCall ? 2 : 1, peer.Received);
+    }
+
+    [TestMethod]
     public async Task ServiceRefusesTooManyCallsInAGroup()
     {
         var failures = new ConcurrentQueue<JsonRpcFailure>();

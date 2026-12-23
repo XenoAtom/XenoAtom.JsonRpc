@@ -48,6 +48,33 @@ public sealed class AttachmentTests
     }
 
     [TestMethod]
+    public async Task QueuedGroupCountsAttachmentMetadata()
+    {
+        const int limit = 1024;
+        const string part = """{"jsonrpc":"2.0","method":"test.files/log","params":{"file":{"$fd":0}},"attachments":1}""";
+        const string following = """{"jsonrpc":"2.0","method":"test.hand/log","params":{"message":"","category":null}}""";
+        var (one, two) = CreatePair(64);
+        var service = new FileService(_all);
+        await using var server = new JsonRpcConnection(one);
+        server.Serve<IFiles>(service);
+        server.Serve<HandWritten.IHandWritten>(new HandWrittenService());
+        server.Start();
+        await using var connection = new JsonRpcConnection(two, new JsonRpcOptions { MaxQueuedBytes = limit });
+        var client = connection.GetClient<IFiles>();
+        using var file = _all.Create("a");
+        Task[] calls;
+        using (JsonRpcGroup.Begin()) calls = [client.LogAsync(file, default).AsTask(), client.LogAsync(file, default).AsTask()];
+
+        var tooLarge = connection.GetClient<HandWritten.IHandWritten>().LogAsync(new string('x', limit - (2 * part.Length + 3) - following.Length + 1), null, default).AsTask();
+        Assert.IsTrue(tooLarge.IsFaulted);
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Exhausted, tooLarge);
+        Assert.IsTrue(calls.All(static call => !call.IsCompleted));
+        connection.Start();
+        await Task.WhenAll(calls).WaitAsync(Expect.Limit);
+        Assert.HasCount(2, service.Calls);
+    }
+
+    [TestMethod]
     public async Task Messages()
     {
         var sent = new List<string>();

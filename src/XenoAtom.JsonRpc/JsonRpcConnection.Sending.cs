@@ -60,7 +60,7 @@ public sealed partial class JsonRpcConnection
         {
             if (_hasEnded && !(canWait && _canCallsWait && !_isTransportDisposed)) return AddResult.Ended;
             isSender = _isStarted && !_isSending && !_isClosing;
-            var result = TryRegister(call, isSender, maxAttachments, out message);
+            var result = TryRegister(call, isSender, maxAttachments, _queuedBytes, out message);
             if (result != AddResult.Added) return result;
 
             if (isSender) _isSending = true;
@@ -91,14 +91,17 @@ public sealed partial class JsonRpcConnection
             {
                 isSender = _isStarted && !_isSending && !_isClosing;
                 var due = long.MaxValue;
+                var queuedBytes = _queuedBytes;
                 for (var i = 0; i < calls.Count; i++)
                 {
                     var call = calls[i];
                     if (call.HasEnded) continue;
-                    var result = TryRegister(call, isSender, maxAttachments[i], out var part);
+                    // Admit each call as if it were queued alone, in order. The whole group is enqueued only after this loop.
+                    var result = TryRegister(call, isSender, maxAttachments[i], queuedBytes, out var part);
                     if (result == AddResult.Added)
                     {
                         parts.Add(part);
+                        queuedBytes += part.Length;
                         due = Math.Min(due, call.Due);
                     }
                     else
@@ -135,7 +138,7 @@ public sealed partial class JsonRpcConnection
     }
 
     /// <summary>Gives a call its id and its deadline when no limit is reached. Under the lock.</summary>
-    private AddResult TryRegister(PendingCall call, bool isSender, int maxAttachments, out OutgoingMessage message)
+    private AddResult TryRegister(PendingCall call, bool isSender, int maxAttachments, long queuedBytes, out OutgoingMessage message)
     {
         message = default;
         if (call.Message.Attachments is { } attachments && attachments.Count > maxAttachments) return AddResult.TooManyAttachments;
@@ -145,7 +148,7 @@ public sealed partial class JsonRpcConnection
         message = new OutgoingMessage(call.Message.WithId(call.Method.IsOneWay ? null : id), call);
         var length = message.Length;
         if (length > Options.MaxMessageBytes) return AddResult.TooLarge;
-        if (!isSender && _queuedBytes > 0 && _queuedBytes + length > Options.MaxQueuedBytes) return AddResult.TooManyBytes;
+        if (!isSender && queuedBytes > 0 && queuedBytes + length > Options.MaxQueuedBytes) return AddResult.TooManyBytes;
 
         _lastId = id;
         call.Id = id;
@@ -610,6 +613,8 @@ public sealed partial class JsonRpcConnection
     /// <param name="Group">The calls of a group, or <see langword="null"/>. Their common buffer is only written when they are sent, because some can end before.</param>
     private readonly record struct OutgoingMessage(MessageBuffer Buffer, PendingCall? Call = null, OutgoingMessage[]? Group = null)
     {
-        internal int Length => Group is null ? Buffer.Length : Group.Sum(static part => part.Length + 1) + 1;
+        internal int Length => Group is null ? Buffer.Length : Group.Sum(static part => part.LengthInGroup) + 1;
+
+        internal int LengthInGroup => Buffer.Length + 1 + (Buffer.Attachments is { } attachments ? MessageWriter.GetAttachmentsMemberLength(attachments.Count) : 0);
     }
 }
