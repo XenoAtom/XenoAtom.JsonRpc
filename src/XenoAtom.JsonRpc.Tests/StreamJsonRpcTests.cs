@@ -10,6 +10,10 @@ using XenoAtom.JsonRpc.Tests.HandWritten;
 namespace XenoAtom.JsonRpc.Tests;
 
 /// <summary>The other side is the library StreamJsonRpc: once as the client, and once as the service.</summary>
+/// <remarks>
+/// Lines are only tested with Newtonsoft.Json. With System.Text.Json, StreamJsonRpc 2.26 now and then loses the parameters of a call:
+/// its <see cref="NewLineDelimitedMessageHandler"/> gives the buffer of a message back before the formatter has read them.
+/// </remarks>
 [TestClass]
 public sealed class StreamJsonRpcTests
 {
@@ -26,7 +30,6 @@ public sealed class StreamJsonRpcTests
     [DataRow(TransportKind.ContentLength, Formatter.Newtonsoft)]
     [DataRow(TransportKind.ContentLength, Formatter.SystemTextJson)]
     [DataRow(TransportKind.Lines, Formatter.Newtonsoft)]
-    [DataRow(TransportKind.Lines, Formatter.SystemTextJson)]
     public async Task TheirClientCallsOurService(TransportKind kind, Formatter formatter)
     {
         var isCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -113,7 +116,6 @@ public sealed class StreamJsonRpcTests
     [DataRow(TransportKind.ContentLength, Formatter.Newtonsoft)]
     [DataRow(TransportKind.ContentLength, Formatter.SystemTextJson)]
     [DataRow(TransportKind.Lines, Formatter.Newtonsoft)]
-    [DataRow(TransportKind.Lines, Formatter.SystemTextJson)]
     public async Task OurClientCallsTheirService(TransportKind kind, Formatter formatter)
     {
         var service = new TheirService();
