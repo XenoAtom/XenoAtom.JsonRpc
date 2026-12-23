@@ -6,9 +6,6 @@ XenoAtom.JsonRpc turns a C# interface into a client and a service that call each
 
 A source generator writes the code. There is no reflection, and it works with NativeAOT.
 
-> [!NOTE]
-> The API can change until version 1.0.0.
-
 ## ✨ Features
 
 - **The contract is a C# interface**: calls, streams (`IAsyncEnumerable<T>`) and notifications are normal methods
