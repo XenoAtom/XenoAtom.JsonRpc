@@ -597,6 +597,36 @@ public sealed class GroupTests
     }
 
     [TestMethod]
+    public async Task AllGroupsThatAreLeftOpenAreEnded()
+    {
+        // Each callback of the cancellation runs as code of its own, so its group does not join the one before.
+        var other = Peer.Connect();
+        var failures = new List<JsonRpcFailure>();
+        List<Task> forgotten = [], callbacks = [];
+        var (_, peer) = Peer.Connect(new JsonRpcOptions { OnFailure = failures.Add }, new HandWrittenService
+        {
+            SetTime = (_, cancellationToken) =>
+            {
+                for (var i = 0; i < 3; i++) cancellationToken.Register(() => callbacks.Add(ForgetAsync()));
+                return new TaskCompletionSource().Task;
+            },
+        });
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":1,"method":"test.hand/setTime","params":["2026-12-22T18:00:00+00:00"]}""");
+        await peer.SendAsync("""{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":1}}""");
+        Assert.HasCount(3, forgotten);
+        Assert.HasCount(3, failures);
+        foreach (var call in forgotten) await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, call);
+        Assert.IsEmpty(other.Peer.Received);
+
+        async Task ForgetAsync()
+        {
+            JsonRpcGroup.Begin();
+            forgotten.Add(other.Connection.GetClient<IHandWritten>().SetTimeAsync(default, default));
+            await Task.CompletedTask;
+        }
+    }
+
+    [TestMethod]
     public async Task GroupThatAMethodLeavesOpenDoesNotTouchTheGroupOfTheCaller()
     {
         // With the memory transport the service runs on this thread, while the client cancels inside of its group.
