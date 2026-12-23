@@ -81,7 +81,10 @@ public sealed class JsonRpcOptions
     /// <summary>
     /// Gets the method that makes a transport of the attachment that arrives with an object. The transport then owns the attachment. When the method throws, the library disposes the attachment, and the call fails.
     /// </summary>
-    /// <remarks>Without this method, a call that returns an object fails with <see cref="JsonRpcErrorCodes.WrongState"/> before it is sent.</remarks>
+    /// <remarks>
+    /// <para>The method runs on the thread that reads the message, which can be any thread: unlike for <see cref="CreateObjectPair"/>, the library does not switch to <see cref="Context"/>. It must not wait, because the connection reads no other message meanwhile.</para>
+    /// <para>Without this method, a call that returns an object fails with <see cref="JsonRpcErrorCodes.WrongState"/> before it is sent.</para>
+    /// </remarks>
     public Func<IDisposable, IJsonRpcTransport>? OpenObject { get; init; }
 
     /// <summary>

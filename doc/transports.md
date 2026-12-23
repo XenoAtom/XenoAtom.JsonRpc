@@ -170,4 +170,6 @@ The connection reads on where the task of `ReceiveAsync` ends. So the transport 
 - **`CreateObjectPair`**, on the side of the service, makes a connection, for example a pair of connected sockets. It returns a transport for the first one, and the second one as an attachment.
 - **`OpenObject`**, on the side of the caller, gets the attachment that has arrived, and returns a transport that owns it.
 
+They run on different threads. `CreateObjectPair` runs on [`Context`](connections.md#threads) when there is one, as the methods of the service. `OpenObject` runs on the thread that reads the message, which can be any thread. So a transport that belongs to one thread has to go there by itself. `OpenObject` must not wait for that, because the connection reads no other message meanwhile.
+
 When the attachment is disposed and nobody has opened it, `ReceiveAsync` of the first transport must return `null`. A pair of sockets does this by itself, as soon as no process has the second one open any more. That is how the service learns that nobody wants the object.
