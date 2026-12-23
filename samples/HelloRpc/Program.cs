@@ -3,13 +3,14 @@ using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc;
 
 // Two connections in one process. Another transport connects two processes or two computers.
-var (one, two) = JsonRpcMemoryTransport.CreatePair();
+// This pair carries one attachment, which the alarms below need for their own connections.
+var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static attachment => attachment);
 
-await using var service = new JsonRpcConnection(one);
+await using var service = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = static () => JsonRpcMemoryTransport.CreateObjectPair(1, static attachment => attachment) });
 service.Serve<IClock>(new Clock());
 service.Start();
 
-await using var client = new JsonRpcConnection(two);
+await using var client = new JsonRpcConnection(two, new JsonRpcOptions { OpenObject = JsonRpcMemoryTransport.OpenObject });
 client.Start();
 var clock = client.GetClient<IClock>();
 
@@ -26,6 +27,13 @@ Console.WriteLine($"State: {await get}");
 
 // A stream gives its values as the client asks for them.
 await foreach (var state in clock.WatchStateAsync(default)) Console.WriteLine($"Watched: {state}");
+
+// An object stays in the service, and has a connection of its own. The end of the block disposes it there.
+await using (var alarm = await clock.SetAlarmAsync(new DateTimeOffset(2026, 12, 23, 7, 0, 0, TimeSpan.Zero), default))
+{
+    await alarm.SnoozeAsync(TimeSpan.FromMinutes(5), default);
+    Console.WriteLine($"Alarm: {await alarm.GetTimeAsync(default)}");
+}
 
 // An error of the service becomes an exception of the client.
 try
@@ -46,7 +54,7 @@ await dynamicClient.CallAsync(new JsonRpcDynamicMethod("sample.clock/setTime"), 
 await foreach (var state in dynamicClient.StreamAsync(new JsonRpcDynamicMethod("sample.clock/watchState"), null, default)) Console.WriteLine($"JSON: {state}");
 
 /// <summary>A clock that can be read and set.</summary>
-[JsonRpcContract("sample.clock", 1, Json = typeof(ClockJson))]
+[JsonRpcContract("sample.clock", 1, Minor = 1, MaxAttachments = 1, Json = typeof(ClockJson))]
 public interface IClock
 {
     /// <summary>Gets the time of the clock.</summary>
@@ -58,6 +66,21 @@ public interface IClock
 
     /// <summary>Gets the time of the clock, then each change of it.</summary>
     IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken);
+
+    /// <summary>Sets an alarm.</summary>
+    Task<IAlarm> SetAlarmAsync(DateTimeOffset time, CancellationToken cancellationToken);
+}
+
+/// <summary>An alarm of a clock. It is set until its connection ends.</summary>
+[JsonRpcObject]
+public interface IAlarm : IAsyncDisposable
+{
+    /// <summary>Gets when it rings.</summary>
+    Task<DateTimeOffset> GetTimeAsync(CancellationToken cancellationToken);
+
+    /// <summary>Makes it ring later.</summary>
+    [OneWay]
+    Task SnoozeAsync(TimeSpan duration, CancellationToken cancellationToken);
 }
 
 /// <summary>The time of a clock.</summary>
@@ -90,5 +113,27 @@ internal sealed class Clock : IClock
             await Task.Delay(10, cancellationToken);
             _state = _state with { Now = _state.Now.AddSeconds(1) };
         }
+    }
+
+    public Task<IAlarm> SetAlarmAsync(DateTimeOffset time, CancellationToken cancellationToken) => Task.FromResult<IAlarm>(new Alarm(time));
+}
+
+internal sealed class Alarm(DateTimeOffset time) : IAlarm
+{
+    private DateTimeOffset _time = time;
+
+    public Task<DateTimeOffset> GetTimeAsync(CancellationToken cancellationToken) => Task.FromResult(_time);
+
+    public Task SnoozeAsync(TimeSpan duration, CancellationToken cancellationToken)
+    {
+        _time += duration;
+        return Task.CompletedTask;
+    }
+
+    // The library calls it once, also when the client is gone without a word.
+    public ValueTask DisposeAsync()
+    {
+        Console.WriteLine("The alarm is off");
+        return default;
     }
 }
