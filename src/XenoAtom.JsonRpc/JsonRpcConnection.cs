@@ -406,6 +406,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             dropped = EndGroups(areSent: mode == EndMode.Tell);
             pause = _pause;
             _pause = null;
+            _pauseDue = long.MaxValue;
         }
         foreach (var message in dropped ?? []) message.Release();
         pause?.TrySetResult();

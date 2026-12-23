@@ -63,7 +63,8 @@ public sealed partial class JsonRpcConnection
             if (_hasEnded && !(canWait && _canCallsWait && !_isTransportDisposed)) return AddResult.Ended;
             isSender = _isStarted && !_isSending && !_isClosing;
             MakeRoom(call.Message.Length);
-            var result = TryRegister(call, isSender, _queuedBytes, out message);
+            // After a failed send, the answers in the queue never leave, and the call only waits for the reason.
+            var result = TryRegister(call, isSender, _hasEnded ? 0 : _queuedBytes, out message);
             if (result != AddResult.Added) return result;
 
             if (isSender) _isSending = true;

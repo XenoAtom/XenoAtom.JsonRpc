@@ -286,6 +286,32 @@ public sealed class FailedSendTests
 
     [TestMethod]
     [Timeout(60_000)]
+    public async Task WaitingAnswersDoNotHideTheReason()
+    {
+        // Too many answers wait, so the connection pauses for a limited time. Then the send fails, and the reason comes after that time.
+        var time = new ManualTime();
+        var gate = new TaskCompletionSource();
+        var transport = new TestTransport(_ => new ValueTask(gate.Task));
+        var connection = new JsonRpcConnection(transport, new JsonRpcOptions { MaxQueuedBytes = 1024, Deadline = TimeSpan.FromSeconds(0.5), TimeProvider = time });
+        connection.Serve<IHandWritten>(new HandWrittenService());
+        connection.Start();
+        for (var id = 1; id <= 30; id++) transport.Deliver($$"""{"jsonrpc":"2.0","id":{{id}},"method":"test.hand/getState"}""");
+
+        // The timer was created and then set.
+        Assert.IsTrue(SpinWait.SpinUntil(() => time.ChangeCount == 2, Expect.Limit));
+
+        // The connection ends inside of this call.
+        gate.SetException(OldConnection.Refused);
+        Assert.IsTrue(connection.Closed.IsCancellationRequested);
+        time.Advance(TimeSpan.FromSeconds(0.6));
+        var call = connection.GetClient<IHandWritten>().SetTimeAsync(default, default);
+        Assert.IsFalse(call.IsCompleted);
+        transport.Deliver(Refusal);
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Denied, call);
+    }
+
+    [TestMethod]
+    [Timeout(60_000)]
     [DataRow(true)]
     [DataRow(false)]
     public async Task SendFailsWhileClosing(bool hasReason)
