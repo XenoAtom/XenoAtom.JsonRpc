@@ -525,6 +525,31 @@ public sealed class StreamTests
     }
 
     [TestMethod]
+    public async Task CancelledCallsWithoutAnAnswerAreLimited()
+    {
+        // Their answers can still open a stream, so the connection remembers them.
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxCalls = 3 });
+        var client = connection.GetClient<IStreams>();
+        for (var i = 0; i < 3; i++)
+        {
+            using var source = new CancellationTokenSource();
+            var move = client.WatchAsync(source.Token).GetAsyncEnumerator().MoveNextAsync().AsTask();
+            source.Cancel();
+            await Expect.CancelledAsync(move);
+        }
+        await Expect.ErrorAsync(JsonRpcErrorCodes.Exhausted, client.WatchAsync(default).GetAsyncEnumerator().MoveNextAsync().AsTask());
+
+        // Other calls go on, and an answer frees the place.
+        var ping = client.PingAsync(default);
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":4,"result":null}""");
+        await ping.WaitAsync(Expect.Limit);
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":2,"error":{"code":-32800,"message":"Cancelled"}}""");
+        var next = client.WatchAsync(default).GetAsyncEnumerator().MoveNextAsync().AsTask();
+        await peer.SendAsync("""{"jsonrpc":"2.0","id":5,"result":{"values":[1]}}""");
+        Assert.IsTrue(await next.WaitAsync(Expect.Limit));
+    }
+
+    [TestMethod]
     [DataRow(true, """{"token":7,"values":[1]}""", true)]
     [DataRow(false, """{"token":7,"values":[1]}""", true)]
     [DataRow(true, """{"values":["wrong"],"token":7}""", true)]

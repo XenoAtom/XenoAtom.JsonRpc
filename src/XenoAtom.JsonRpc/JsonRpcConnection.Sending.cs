@@ -140,6 +140,7 @@ public sealed partial class JsonRpcConnection
         message = default;
         if (call.Message.Attachments is { } attachments && attachments.Count > maxAttachments) return AddResult.TooManyAttachments;
         if (call.IsCounted && _openCallCount >= Options.MaxCalls) return AddResult.TooManyCalls;
+        if (call.Method.IsStream && _abandonedStreamCalls?.Count >= Options.MaxCalls) return AddResult.TooManyCalls;
 
         var id = _lastId + 1;
         message = new OutgoingMessage(call.Message.WithId(call.Method.IsOneWay ? null : id), call);

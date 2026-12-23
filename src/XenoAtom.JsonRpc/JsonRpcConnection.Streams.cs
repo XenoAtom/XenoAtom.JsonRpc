@@ -17,7 +17,7 @@ public sealed partial class JsonRpcConnection
     /// <summary>Those of <see cref="_streamCount"/> that the other side has not stopped.</summary>
     private int _openStreamCount;
 
-    /// <summary>The calls for a stream that have ended before their answer came. This answer can open a stream, which is stopped then.</summary>
+    /// <summary>The calls for a stream that have ended before their answer came. This answer can open a stream, which is stopped then. When the other side never sends it, <see cref="JsonRpcOptions.MaxCalls"/> limits them.</summary>
     private HashSet<long>? _abandonedStreamCalls;
 
     internal static void SetCurrent(JsonRpcConnection connection) => s_current.Value = connection;
