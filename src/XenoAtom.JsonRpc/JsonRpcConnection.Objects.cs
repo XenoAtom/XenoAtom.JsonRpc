@@ -24,6 +24,9 @@ public sealed partial class JsonRpcConnection
     private HashSet<JsonRpcConnection>? _objects;
     private bool _areObjectsEnded;
 
+    /// <summary>Answers that can still open an object connection. They count before leaving the pending calls, so Completion cannot overtake OpenObject.</summary>
+    private int _openingObjectCount;
+
     /// <summary>The objects of services that are not disposed, and the calls that can still return one. Only the one of <see cref="_root"/> is used.</summary>
     private int _objectCount;
 
@@ -119,6 +122,12 @@ public sealed partial class JsonRpcConnection
     }
 
     private void FreeObjectPlace() => Interlocked.Decrement(ref _root._objectCount);
+
+    private void EndOpeningObject()
+    {
+        lock (_gate) _openingObjectCount--;
+        CompleteWhenDone();
+    }
 
     private void StartObject(JsonRpcConnection connection)
     {

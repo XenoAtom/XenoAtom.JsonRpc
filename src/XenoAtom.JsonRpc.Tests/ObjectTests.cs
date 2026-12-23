@@ -157,6 +157,54 @@ public sealed class ObjectTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CompletionWaitsForAnObjectBeingOpened(bool failsToOpen)
+    {
+        var disposing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completedDuringOpen = false;
+        RoomPair? pair = null;
+        pair = new RoomPair(open: attachment =>
+        {
+            _ = pair!.ClientConnection.CloseAsync();
+            completedDuringOpen = pair.ClientConnection.Completion.IsCompleted;
+            if (failsToOpen) throw new IOException("open");
+            var transport = JsonRpcMemoryTransport.OpenObject(attachment);
+            return new SlowDisposeTransport(transport, disposing, release.Task);
+        });
+        var result = new TaskCompletionSource<IRoom>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pair.Service.Open = (_, _) => result.Task;
+
+        try
+        {
+            var call = pair.Client.OpenAsync("a", default);
+            result.SetResult(pair.Service.Create("a"));
+            if (failsToOpen)
+            {
+                await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, call);
+            }
+            else
+            {
+                _ = await call.WaitAsync(Expect.Limit);
+                await disposing.Task.WaitAsync(Expect.Limit);
+                Assert.IsFalse(pair.ClientConnection.Completion.IsCompleted, "The object's transport is still being disposed.");
+            }
+            Assert.IsFalse(completedDuringOpen, "The answer is still being opened.");
+        }
+        finally
+        {
+            release.TrySetResult();
+            await pair.ClientConnection.CloseAsync().AsTask().WaitAsync(Expect.Limit);
+            await pair.ClientConnection.Completion.WaitAsync(Expect.Limit);
+            await pair.ServiceConnection.Completion.WaitAsync(Expect.Limit);
+        }
+
+        pair.Service.AssertDisposedOnce(1);
+        Assert.IsEmpty(pair.Failures);
+    }
+
+    [TestMethod]
     public async Task ResultOfAnEndedCallIsDisposed()
     {
         var gate = new TaskCompletionSource<IRoom>();
@@ -479,5 +527,21 @@ public sealed class ObjectTests
                 Assert.IsEmpty(pair.Failures);
             }
         })));
+    }
+
+    private sealed class SlowDisposeTransport(IJsonRpcTransport inner, TaskCompletionSource disposing, Task release) : IJsonRpcTransport
+    {
+        public int MaxAttachments => inner.MaxAttachments;
+
+        public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) => inner.SendAsync(message, cancellationToken);
+
+        public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken) => inner.ReceiveAsync(maxBytes, cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            disposing.TrySetResult();
+            await release;
+            await inner.DisposeAsync();
+        }
     }
 }
