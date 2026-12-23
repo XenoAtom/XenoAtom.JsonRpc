@@ -72,12 +72,12 @@ public interface ISurface : IAsyncDisposable
 - [x] 4. **Documentation and sample:** `doc/contracts.md`, `doc/connections.md`, `doc/messages.md`, `doc/transports.md`, `doc/contract-files.md`, `readme.md`, and an alarm in `HelloRpc`.
 - [x] 5. **Benchmark:** a one-way call on an object costs the same as on a normal connection (`ObjectBenchmarks`: 496 B on both, about 0.8 µs on both).
 - [x] 6. **Reviews**, as for 1.0: `codex:gpt-6-astra@xhigh` for the whole, `antigravity-acp:gemini-4-neon@high` for the state of the connections. They found six faults, which are corrected with tests: a generic object that crashed the compiler, generated names that hide each other (two), a `Completion` that came before `OpenObject` had ended, an attachment that was disposed twice, and a failure of an object that was not reported.
-- [ ] 7. **To `main`** after the tag 1.0.0, then the release 1.1.0.
+- [x] 7. **To `main`** after the tag 1.0.0, then the release 1.1.0. Nothing goes to `main` between a version tag and the end of its release run, because dotnet-releaser only publishes the newest commit of `main`. The objects went there too early, and stopped the first attempt of 1.0.0.
 
 ## How it is verified
 
 - [x] The instance is disposed exactly once after `DisposeAsync` of the client, a lost connection, the end of the first connection, a cancelled call whose answer arrives later, and an answer that cannot be sent (`ObjectTests`).
 - [x] After 1,000 objects nothing is left (`MemoryTests`).
 - [x] The same with generated code, also with NativeAOT and trimming, without warnings. A project outside of the repository uses the package for this.
-- [ ] All tests pass on Windows, on Linux and in the CI, with and without runtime async.
+- [x] All tests pass on Windows, on Linux and in the CI, with and without runtime async.
 - [x] A one-way call on an object takes the same time and bytes as on a normal connection.
