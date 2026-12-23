@@ -581,10 +581,114 @@ public sealed class CallTests
         Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, call)).MayHaveRun);
     }
 
+    /// <summary>The caller gets one post in its context, and that at once: a detour over the pool would wake up a thread for nothing.</summary>
+    [TestMethod]
+    [DataRow("result")]
+    [DataRow("error")]
+    [DataRow("cancellation")]
+    public async Task CallerGoesOnInItsContextWithoutADetour(string end)
+    {
+        using var source = new CancellationTokenSource();
+        var (connection, peer) = Peer.Connect();
+        var client = connection.GetClient<IHandWritten>();
+        var context = new ManualContext();
+        Task<string>[] calls;
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(context);
+        try
+        {
+            calls = [CallAsync(async () => await client.SetTimeAsync(default, source.Token)), CallAsync(async () => await client.AddAsync(1, 2, source.Token)), CallAsync(async () => await client.GetStateAsync(source.Token))];
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+        Assert.IsEmpty(context.Posts);
+
+        for (var i = 0; i < calls.Length; i++)
+        {
+            if (end == "cancellation") source.Cancel();
+            else await peer.SendAsync(end == "error" ? $$$"""{"jsonrpc":"2.0","id":{{{i + 1}}},"error":{"code":5,"message":"a"}}""" : $$$"""{"jsonrpc":"2.0","id":{{{i + 1}}},"result":{{{(i == 0 ? "null" : i == 1 ? "3" : """{"now":"2026-12-22T18:00:00Z","isSynchronized":true}""")}}}}""");
+            Assert.HasCount(end == "cancellation" ? 3 : i + 1, context.Posts);
+        }
+        Assert.IsTrue(calls.All(static call => !call.IsCompleted));
+        SynchronizationContext.SetSynchronizationContext(context);
+        try
+        {
+            foreach (var post in context.Posts.ToArray()) post();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+        foreach (var call in calls) Assert.AreEqual(end, await call.WaitAsync(Expect.Limit));
+
+        static async Task<string> CallAsync(Func<Task> call)
+        {
+            try
+            {
+                await call();
+                return "result";
+            }
+            catch (Exception exception)
+            {
+                return exception is JsonRpcException { Code: 5 } ? "error" : exception is OperationCanceledException ? "cancellation" : exception.ToString();
+            }
+        }
+    }
+
+    /// <summary>A caller that blocks its thread would stop the reading of the connection.</summary>
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task CallerNeverGoesOnInsideOfTheReadLoop(bool hasContext, bool isConfigured)
+    {
+        var (connection, peer) = Peer.Connect();
+        var client = connection.GetClient<IHandWritten>();
+        var reader = 0;
+        for (var i = 1; i <= 100; i++)
+        {
+            Task<int> call;
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(hasContext ? new ManualContext() : null);
+            try
+            {
+                call = CallAsync();
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+
+            // The connection reads the answer on this thread.
+            Volatile.Write(ref reader, Environment.CurrentManagedThreadId);
+            _ = peer.SendAsync($$$"""{"jsonrpc":"2.0","id":{{{i}}},"result":null}""");
+            Volatile.Write(ref reader, 0);
+            Assert.AreEqual(0, await call.WaitAsync(Expect.Limit));
+        }
+
+        // Gets the thread of the read loop when the caller goes on there.
+        async Task<int> CallAsync()
+        {
+            if (isConfigured) await client.SetTimeAsync(default, default).ConfigureAwait(false);
+            else await client.SetTimeAsync(default, default);
+            return Volatile.Read(ref reader) == Environment.CurrentManagedThreadId ? Environment.CurrentManagedThreadId : 0;
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         using var limit = new CancellationTokenSource(Expect.Limit);
         while (!condition()) await Task.Delay(1, limit.Token);
+    }
+
+    /// <summary>Keeps what is posted. The test runs it.</summary>
+    private sealed class ManualContext : SynchronizationContext
+    {
+        public ConcurrentQueue<Action> Posts { get; } = new();
+
+        public override void Post(SendOrPostCallback callback, object? state) => Posts.Enqueue(() => callback(state));
     }
 
     private sealed class DeadContext : SynchronizationContext

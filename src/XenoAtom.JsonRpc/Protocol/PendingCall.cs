@@ -344,23 +344,31 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
 internal sealed class PendingVoidCall(IJsonRpcConnectionProvider provider, JsonRpcMethodInfo method, MessageBuffer message, CancellationToken cancellationToken)
     : PendingCall(provider, method, message, cancellationToken)
 {
-    // The code of the caller must not continue on the read loop.
-    private readonly TaskCompletionSource _source = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _source = new(CallerContext.TaskOptions);
 
     internal Task Task => _source.Task;
 
-    protected override void SetResult(ReadOnlySpan<byte> json) => _source.SetResult();
+    protected override void SetResult(ReadOnlySpan<byte> json)
+    {
+        using (CallerContext.Enter()) _source.SetResult();
+    }
 
-    protected override void SetException(JsonRpcException exception) => _source.SetException(exception);
+    protected override void SetException(JsonRpcException exception)
+    {
+        using (CallerContext.Enter()) _source.SetException(exception);
+    }
 
-    protected override void SetCanceled(CancellationToken token) => _source.SetCanceled(token);
+    protected override void SetCanceled(CancellationToken token)
+    {
+        using (CallerContext.Enter()) _source.SetCanceled(token);
+    }
 }
 
 /// <summary>A call with a result.</summary>
 internal sealed class PendingCall<T>(IJsonRpcConnectionProvider provider, JsonRpcMethodInfo method, MessageBuffer message, JsonTypeInfo<T> type, CancellationToken cancellationToken)
     : PendingCall(provider, method, message, cancellationToken)
 {
-    private readonly TaskCompletionSource<T> _source = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<T> _source = new(CallerContext.TaskOptions);
 
     internal Task<T> Task => _source.Task;
 
@@ -368,10 +376,16 @@ internal sealed class PendingCall<T>(IJsonRpcConnectionProvider provider, JsonRp
     {
         var result = JsonSerializer.Deserialize(json, type);
         if (result is null && !Method.HasNullableResult) throw new JsonException("The result is null.");
-        _source.SetResult(result!);
+        using (CallerContext.Enter()) _source.SetResult(result!);
     }
 
-    protected override void SetException(JsonRpcException exception) => _source.SetException(exception);
+    protected override void SetException(JsonRpcException exception)
+    {
+        using (CallerContext.Enter()) _source.SetException(exception);
+    }
 
-    protected override void SetCanceled(CancellationToken token) => _source.SetCanceled(token);
+    protected override void SetCanceled(CancellationToken token)
+    {
+        using (CallerContext.Enter()) _source.SetCanceled(token);
+    }
 }
