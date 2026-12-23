@@ -41,8 +41,9 @@ public abstract class JsonRpcContractInfo
     public abstract IReadOnlyList<JsonRpcMethodInfo> Methods { get; }
 
     /// <summary>
-    /// Gets how many attachments a message of this contract can have: the highest <see cref="JsonRpcMethodInfo.MaxAttachments"/> of its methods. A transport can use it to refuse more of them before it receives them.
+    /// Gets how many attachments one call or one answer of this contract can have: the highest <see cref="JsonRpcMethodInfo.MaxAttachments"/> of its methods. With 0 there are never any, so a transport can refuse them before it receives them.
     /// </summary>
+    /// <remarks>It is not the limit of a message: a group has the attachments of all its calls. A transport that carries groups has to allow more, otherwise the calls that do not fit fail with <see cref="JsonRpcErrorCodes.Exhausted"/>. See <see cref="IJsonRpcTransport.MaxAttachments"/>.</remarks>
     public int MaxAttachments
     {
         get
