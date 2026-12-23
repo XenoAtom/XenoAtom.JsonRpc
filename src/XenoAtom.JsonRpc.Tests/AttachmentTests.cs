@@ -226,6 +226,32 @@ public sealed class AttachmentTests
     }
 
     [TestMethod]
+    public async Task NotificationWithAttachmentResultSendsNoAnswerAndDisposesIt()
+    {
+        var (one, two) = CreatePair();
+        var service = new FileService(_all);
+        await using var server = new JsonRpcConnection(one);
+        server.Serve<IFiles>(service);
+        server.Start();
+
+        // Calling a method that returns attachments without an id is a notification: no answer may leave, and the returned attachments must be disposed.
+        await two.SendAsync(Message("""{"jsonrpc":"2.0","method":"test.files/open","params":{"folder":{"$fd":0}}}""", "a"), default);
+        await two.SendAsync(new JsonRpcMessage("""{"jsonrpc":"2.0","id":5,"method":"test.files/ping"}"""u8.ToArray()), default);
+
+        var received = (await two.ReceiveAsync(int.MaxValue, default).AsTask().WaitAsync(Expect.Limit))!.Value;
+        try
+        {
+            Assert.AreEqual("""{"jsonrpc":"2.0","id":5,"result":null}""", Encoding.UTF8.GetString(received.Json.Span));
+            Assert.IsEmpty(received.Attachments);
+        }
+        finally
+        {
+            foreach (var attachment in received.Attachments) attachment.Dispose();
+        }
+        await two.DisposeAsync();
+    }
+
+    [TestMethod]
     [DataRow("bad", JsonRpcErrorCodes.InternalError)]
     [DataRow("too many", JsonRpcErrorCodes.Exhausted)]
     [DataRow("too large", JsonRpcErrorCodes.Exhausted)]

@@ -308,7 +308,12 @@ public sealed class JsonRpcCall
             return;
         }
 
-        if (answer.Length > _connection.Options.MaxMessageBytes)
+        if (!HasId)
+        {
+            answer.Release();
+            End(null, null);
+        }
+        else if (answer.Length > _connection.Options.MaxMessageBytes)
         {
             answer.Release();
             Fail(new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The result of {Method.Name} is larger than {nameof(JsonRpcOptions.MaxMessageBytes)}"));
