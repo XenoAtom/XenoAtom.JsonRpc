@@ -273,6 +273,9 @@ public sealed class MessageTests
     [DataRow("""{"jsonrpc":"2.0","id":1,"method":"test.hand/getState","\ud800":1}""", null)]
     [DataRow("""{"jsonrpc":"2.0","id":1,"method":"test.hand/getState","method":"test.hand/getState"}""", null)]
     [DataRow("""{"jsonrpc":"2.0","id":1,"i\u0064":2,"method":"test.hand/getState"}""", null)]
+    [DataRow("""{"jsonrpc":"2.0","jsonrpc":"2.0","id":1,"method":"test.hand/getState"}""", null)]
+    [DataRow("""{"jsonrpc":"2.0","id":1,"method":"test.hand/add","params":[1],"params":[2]}""", null)]
+    [DataRow("""{"jsonrpc":"2.0","id":1,"method":"test.hand/getState","traceparent":"a","traceparent":"a"}""", null)]
     [DataRow("""{"jsonrpc":"2.0","id":1,"method":"test.hand/getState","result":1}""", null)]
     [DataRow("""{"jsonrpc":"2.0","id":1,"method":"test.hand/getState","traceparent":1}""", null)]
     [DataRow("""{}""", null)]
@@ -373,6 +376,8 @@ public sealed class MessageTests
     [DataRow(""" "result":{"now":"x","isSynchronized":true} """)]
     [DataRow(""" "result":{"now":"2026-12-22T18:00:00+00:00","isSynchronized":true},"result":1 """)]
     [DataRow(""" "result":[[[[[[[[[[]]]]]]]]]] """)]
+    [DataRow(""" "id":2,"result":{"now":"2026-12-22T18:00:00+00:00","isSynchronized":true} """)]
+    [DataRow(""" "error":{"code":5,"message":"a"},"error":{"code":6,"message":"b"} """)]
     public async Task UnreadableAnswerEndsItsCall(string result)
     {
         var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxDepth = 8 });
