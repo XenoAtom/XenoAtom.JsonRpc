@@ -235,6 +235,7 @@ public sealed class ObjectTests
     [DataRow("[JsonRpcObject] public interface {|JRPC011:IThing|} : IAsyncDisposable, IDisposable { }", "Task<IThing> GetAsync")]
     [DataRow("public interface IBase : IAsyncDisposable { } [JsonRpcObject] public interface {|JRPC011:IThing|} : IBase { }", "Task<IThing> GetAsync")]
     [DataRow("[JsonRpcObject] public interface {|JRPC011:IThing|}<T> : IAsyncDisposable { }", "Task<IThing<int>> GetAsync")]
+    [DataRow("[JsonRpcObject] public interface {|JRPC011:IThing|}<T> : IAsyncDisposable { Task<IThing<List<T>>> GetAsync(CancellationToken cancellationToken); }", "Task<IThing<int>> GetAsync")]
     [DataRow("public interface IThing : IAsyncDisposable { }", "Task<IThing> {|JRPC005:GetAsync|}")]
     [DataRow("[JsonRpcObject] public interface IThing : IAsyncDisposable { } namespace Other { [JsonRpcObject] public interface {|JRPC011:Thing|} : IAsyncDisposable { } }", "Task<IThing> OneAsync(CancellationToken cancellationToken); Task<Other.Thing> GetAsync")]
     [DataRow("[JsonRpcObject] public interface IThing : IAsyncDisposable { int {|JRPC003:Size|} { get; } Task {|JRPC004:RunAsync|}(); Task<object> {|JRPC005:GetAsync|}(CancellationToken token); Task {|JRPC002:GetAsync|}(int id, CancellationToken token); }", "Task<IThing> GetAsync")]

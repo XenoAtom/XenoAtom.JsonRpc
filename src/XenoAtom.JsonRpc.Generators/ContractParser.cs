@@ -73,6 +73,9 @@ internal sealed class ContractParser
         for (var i = 0; i < _objects.Count; i++)
         {
             var (type, name, place) = _objects[i];
+
+            // It has an error already, and a method that returns IThing<List<T>> from IThing<T> would never let this end.
+            if (type.IsGenericType) continue;
             objects.Add(new ObjectModel(TypeChecker.GetCode(type), name, $"{_wireName}/{name}", ParseMethods(type, name + ".", place).ToEquatableArray()));
         }
 

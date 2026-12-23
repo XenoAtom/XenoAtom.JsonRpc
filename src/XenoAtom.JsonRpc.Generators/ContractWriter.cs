@@ -42,7 +42,7 @@ internal sealed class ContractWriter
 
     private string Write()
     {
-        // The class is file-local, but its name must still differ from its nested object classes.
+        // The class is only visible in its file, so nothing in this namespace can hide a type of the contract, and its name can only collide with the classes of the objects inside of it.
         var objectClasses = new HashSet<string>(_contract.Objects.Select(static item => GetObjectClass(item.Name)), StringComparer.Ordinal);
         var className = Names.MakeUnique(Names.WithoutPrefix(_contract.InterfaceName) + "Contract", objectClasses);
         var description = OpenRpcWriter.Write(_contract);
