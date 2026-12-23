@@ -111,6 +111,16 @@ await using var connection = new JsonRpcConnection(new JsonRpcStreamTransport(pi
 
 The client does the same with a `NamedPipeClientStream` and `ConnectAsync`. Both sides need `PipeOptions.Asynchronous`. Without it, Windows does not write to a pipe while somebody reads from it, and the first call hangs.
 
+### Threads
+
+Some streams have no asynchronous access. While a connection waits for a message from such a stream, it keeps one thread of the pool busy:
+
+- `Console.OpenStandardInput()`, on each system,
+- an anonymous pipe, on Windows,
+- the redirected output of a child process, on Windows with .NET 10. With .NET 11 it is asynchronous.
+
+One connection of this kind does no harm. With many of them the pool can run out of threads, and .NET adds new ones only slowly, so calls on all connections wait and can miss their deadlines. Then use named pipes with `PipeOptions.Asynchronous`, or set `ThreadPoolMinThreads` in the project file to more than the number of these connections.
+
 ### The end of a stream
 
 The end of the input is the normal end of the connection. `Completion` fails when the input ends in the middle of a message, or contains something that is not in the framing.
