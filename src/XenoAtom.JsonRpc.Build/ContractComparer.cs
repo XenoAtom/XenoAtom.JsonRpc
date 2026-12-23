@@ -78,7 +78,7 @@ internal sealed class ContractComparer
     private readonly JsonElement _old;
     private readonly JsonElement _new;
     private readonly List<ContractChange> _changes = [];
-    private readonly HashSet<string> _texts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _changeIndices = new(StringComparer.Ordinal);
     private readonly HashSet<(string Old, string New, bool IsAnswer)> _compared = [];
     private string[] _place = [];
 
@@ -100,8 +100,15 @@ internal sealed class ContractComparer
 
     private void Add(bool isBreaking, string text)
     {
-        // A type can be used in many places
-        if (_texts.Add(text)) _changes.Add(new ContractChange(isBreaking, text, _place));
+        // A type can be used in both directions. Keep the breaking use even when the compatible one came first.
+        if (_changeIndices.TryGetValue(text, out var index))
+        {
+            if (isBreaking && !_changes[index].IsBreaking) _changes[index] = new ContractChange(true, text, _place);
+            return;
+        }
+
+        _changeIndices.Add(text, _changes.Count);
+        _changes.Add(new ContractChange(isBreaking, text, _place));
     }
 
     private void CompareContract()
