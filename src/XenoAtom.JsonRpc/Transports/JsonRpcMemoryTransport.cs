@@ -47,7 +47,17 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
     }
 
     /// <summary>
-    /// Makes the connection of an object, for <see cref="JsonRpcOptions.CreateObjectPair"/>. The other side opens it with <see cref="OpenObject"/>.
+    /// Makes the connection of an object whose methods have no attachments, for <see cref="JsonRpcOptions.CreateObjectPair"/>. The other side opens it with <see cref="OpenObject"/>.
+    /// </summary>
+    /// <returns>The transport of this side, and the end for the other side.</returns>
+    public static (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair()
+    {
+        var (one, two) = CreatePair();
+        return (one, new ObjectEnd(two));
+    }
+
+    /// <summary>
+    /// Makes the connection of an object whose methods can have attachments, or return further objects.
     /// </summary>
     /// <param name="maxAttachments">How many attachments one message of the object can carry. An object that returns further objects needs at least 1.</param>
     /// <param name="copyAttachment">Makes the copy of an attachment, see <see cref="CreatePair(int, Func{IDisposable, IDisposable})"/>. It never gets the end of an object, which a memory transport carries by itself.</param>
@@ -61,7 +71,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
     /// <summary>
     /// Opens the other end of the connection of an object, for <see cref="JsonRpcOptions.OpenObject"/>.
     /// </summary>
-    /// <param name="attachment">What <see cref="CreateObjectPair"/> has returned on the other side.</param>
+    /// <param name="attachment">What <see cref="CreateObjectPair()"/> has returned on the other side.</param>
     /// <returns>The transport.</returns>
     /// <exception cref="ArgumentException">It is something else, or it was already opened or disposed.</exception>
     public static IJsonRpcTransport OpenObject(IDisposable attachment)

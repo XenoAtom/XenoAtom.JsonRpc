@@ -59,7 +59,7 @@ public sealed class ObjectTests
     {
         var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static item => item);
         var service = new RoomService();
-        await using var connection = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = static () => JsonRpcMemoryTransport.CreateObjectPair(1, static item => item) });
+        await using var connection = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = JsonRpcMemoryTransport.CreateObjectPair });
         connection.Serve<IRooms>(service);
         connection.Start();
 

@@ -6,7 +6,7 @@ using XenoAtom.JsonRpc;
 // This pair carries one attachment, which the alarms below need for their own connections.
 var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static attachment => attachment);
 
-await using var service = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = static () => JsonRpcMemoryTransport.CreateObjectPair(1, static attachment => attachment) });
+await using var service = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = JsonRpcMemoryTransport.CreateObjectPair });
 service.Serve<IClock>(new Clock());
 service.Start();
 

@@ -138,7 +138,7 @@ There is no thread and no queue: the other side reads a message on the thread th
 
 The other overload of `CreatePair` carries [attachments](contracts.md#attachments). It gets a function that copies them, as a socket does with a file descriptor.
 
-`CreateObjectPair` and `OpenObject` are the two settings for [objects](connections.md#objects).
+`CreateObjectPair` and `OpenObject` are the two settings for [objects](connections.md#objects). When the methods of an object have attachments or return further objects, use the overload with a limit and a function, as for `CreatePair`.
 
 ## Your own transport
 

@@ -321,7 +321,7 @@ var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static attachment => attac
 
 await using var server = new JsonRpcConnection(one, new JsonRpcOptions
 {
-    CreateObjectPair = static () => JsonRpcMemoryTransport.CreateObjectPair(1, static attachment => attachment),
+    CreateObjectPair = JsonRpcMemoryTransport.CreateObjectPair,
 });
 server.Serve<ILibrary>(new Library());
 server.Start();

@@ -17,7 +17,7 @@ public class ObjectBenchmarks
     public async Task Setup()
     {
         var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static attachment => attachment);
-        var service = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = static () => JsonRpcMemoryTransport.CreateObjectPair(1, static attachment => attachment) });
+        var service = new JsonRpcConnection(one, new JsonRpcOptions { CreateObjectPair = JsonRpcMemoryTransport.CreateObjectPair });
         service.Serve<IDisplay>(new Display());
         service.Start();
         var client = new JsonRpcConnection(two, new JsonRpcOptions { OpenObject = JsonRpcMemoryTransport.OpenObject });
