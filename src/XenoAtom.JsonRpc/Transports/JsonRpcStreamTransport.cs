@@ -211,6 +211,7 @@ public sealed class JsonRpcStreamTransport : IJsonRpcTransport
         {
             var line = rest[..length];
             rest = rest[(length + 1)..];
+            CheckHeaderLength(_received.Length - rest.Length);
             if (line is [.., (byte)'\r']) line = line[..^1];
             if (line.IsEmpty)
             {
@@ -229,7 +230,12 @@ public sealed class JsonRpcStreamTransport : IJsonRpcTransport
             contentLength = number;
         }
 
-        if (_received.Length > MaxHeaderLength) throw new InvalidDataException($"The header of a message is longer than {MaxHeaderLength} bytes.");
+        CheckHeaderLength(_received.Length);
         return null;
+    }
+
+    private static void CheckHeaderLength(int length)
+    {
+        if (length > MaxHeaderLength) throw new InvalidDataException($"The header of a message is longer than {MaxHeaderLength} bytes.");
     }
 }

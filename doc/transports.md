@@ -72,7 +72,7 @@ A stream has no messages, only bytes. So both sides must use the same framing:
 | `ContentLength` | `Content-Length: 25`, an empty line, and the JSON. The lines end with `\r\n`. | The language server protocol, StreamJsonRpc |
 | `Lines` | The JSON and `\n`. The JSON has no line break. | Simple tools and scripts |
 
-A reader is less strict: lines can end with `\n` or `\r\n`, `ContentLength` ignores other headers, and `Lines` ignores empty lines.
+A reader is less strict: lines can end with `\n` or `\r\n`, `ContentLength` ignores other headers, and `Lines` ignores empty lines. The headers of `ContentLength`, including the terminating empty line, are limited to 1024 bytes.
 
 ### A child process
 

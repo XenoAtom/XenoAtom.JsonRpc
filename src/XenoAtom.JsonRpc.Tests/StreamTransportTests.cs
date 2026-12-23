@@ -99,6 +99,23 @@ public sealed class StreamTransportTests
     }
 
     [TestMethod]
+    [DataRow(1)]
+    [DataRow(1024)]
+    [DataRow(4096)]
+    public async Task CompleteHeaderHasTheSameLimitAsAPartialHeader(int pieceSize)
+    {
+        const string prefix = "Content-Length: 2\r\nX-Note: ";
+        const string suffix = "\r\n\r\n";
+        foreach (var headerLength in new[] { 1024, 1025 })
+        {
+            var header = prefix + new string('a', headerLength - prefix.Length - suffix.Length) + suffix;
+            await using var transport = new JsonRpcStreamTransport(new PiecesStream(Encoding.UTF8.GetBytes(header + "[]"), pieceSize, pieceSize), Stream.Null, JsonRpcFraming.ContentLength);
+            if (headerLength == 1024) Assert.AreEqual("[]", await ReceiveAsync(transport));
+            else await Assert.ThrowsExactlyAsync<InvalidDataException>(() => transport.ReceiveAsync(1000, default).AsTask());
+        }
+    }
+
+    [TestMethod]
     [DataRow(JsonRpcFraming.ContentLength, "Content-Length: 1001\r\n\r\n")]
     [DataRow(JsonRpcFraming.ContentLength, "Content-Length: 18446744073709551615\r\n\r\n")]
     [DataRow(JsonRpcFraming.Lines, "")]
