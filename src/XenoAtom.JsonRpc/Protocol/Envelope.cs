@@ -71,7 +71,12 @@ internal struct Envelope
     /// <summary>Gets whether the message answers a call. It can still have a wrong content, see <see cref="IsValidAnswer"/>.</summary>
     internal readonly bool IsAnswer => (_members & Members.Method) == 0 && (_members & (Members.Result | Members.Error)) != 0;
 
+    /// <summary>Gets whether the message has an id, but nothing that makes it a call or an answer. A JavaScript service whose result is <c>undefined</c> answers so.</summary>
+    internal readonly bool HasOnlyId => HasId && (_members & (Members.Method | Members.Params | Members.Result | Members.Error)) == 0;
+
     internal readonly bool IsValidAnswer => IsAnswer && !_isInvalid && !IsTooDeep;
+
+    internal readonly bool HasResult => (_members & Members.Result) != 0;
 
     internal readonly bool HasError => (_members & Members.Error) != 0;
 

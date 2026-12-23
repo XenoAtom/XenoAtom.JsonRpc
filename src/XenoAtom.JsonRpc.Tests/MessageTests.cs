@@ -292,6 +292,26 @@ public sealed class MessageTests
     }
 
     [TestMethod]
+    [DataRow("""{"jsonrpc":"2.0","id":1}""", true)]
+    [DataRow("""{"jsonrpc":"2.0","id":1,"error":null}""", true)]
+    [DataRow("""[{"jsonrpc":"2.0","id":1}]""", true)]
+    [DataRow("""{"jsonrpc":"2.0","id":2}""", false)]
+    [DataRow("""{"jsonrpc":"2.0","id":"1"}""", false)]
+    [DataRow("""{"jsonrpc":"2.0","id":1,"params":[]}""", false)]
+    public async Task AnswerWithoutAResultEndsItsCall(string message, bool isAnswer)
+    {
+        var (connection, peer) = Peer.Connect();
+        var call = connection.GetClient<IHandWritten>().SetTimeAsync(default, default);
+        peer.Take();
+        await peer.SendAsync(message);
+        Assert.AreEqual(isAnswer, call.IsCompleted);
+        if (isAnswer) Assert.AreEqual("The answer of test.hand/setTime cannot be read.", (await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, call)).Message);
+        else Assert.AreEqual("""{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}}""", peer.Take());
+        Assert.IsEmpty(peer.Received);
+        Assert.IsFalse(connection.Completion.IsCompleted);
+    }
+
+    [TestMethod]
     [DataRow("""{"left":1,"right":2,"other":3}""", "The parameter 'other' is unknown")]
     [DataRow("""{"left":1,"left":2}""", "The parameter 'left' is there twice")]
     [DataRow("""{"right":1}""", "The parameter 'left' is missing")]

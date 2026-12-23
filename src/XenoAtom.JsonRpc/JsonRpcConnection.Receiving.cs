@@ -166,8 +166,9 @@ public sealed partial class JsonRpcConnection
 
             try
             {
-                if (!envelope.IsAnswer && ++callCount > Options.MaxGroupCalls) RefuseCall(envelope, group);
-                else if (areAttachmentsMissing && !envelope.IsAnswer) PostError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "Invalid request"), group, isExpected: false);
+                var isAnswer = IsAnswer(envelope);
+                if (!isAnswer && ++callCount > Options.MaxGroupCalls) RefuseCall(envelope, group);
+                else if (areAttachmentsMissing && !isAnswer) PostError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "Invalid request"), group, isExpected: false);
                 else ProcessIsolated(part, envelope, FindMethod(part, envelope), own, group);
             }
             finally
@@ -189,7 +190,7 @@ public sealed partial class JsonRpcConnection
 
     private void Process(ReadOnlySpan<byte> json, in Envelope envelope, ServedMethod? method, int attachmentCount, GroupAnswer? group)
     {
-        if (envelope.IsAnswer)
+        if (IsAnswer(envelope))
         {
             ProcessAnswer(json, envelope, attachmentCount);
         }
@@ -210,6 +211,13 @@ public sealed partial class JsonRpcConnection
         {
             ProcessNotification(GetMethodName(json, envelope), json[envelope.Params]);
         }
+    }
+
+    /// <summary>Gets whether a message answers one of our calls. When it has only an id, the id tells it.</summary>
+    private bool IsAnswer(in Envelope envelope)
+    {
+        if (!envelope.HasOnlyId || envelope.Id.Text is not null) return envelope.IsAnswer;
+        lock (_gate) return _pending.ContainsKey(envelope.Id.Number) || _abandonedStreamCalls?.Contains(envelope.Id.Number) == true;
     }
 
     private void ProcessAnswer(ReadOnlySpan<byte> json, in Envelope envelope, int attachmentCount)
@@ -236,7 +244,7 @@ public sealed partial class JsonRpcConnection
             else call?.FailUnreadableAnswer();
 
             // It can be only too deep or have too many attachments, and has still opened a stream.
-            if ((call is null || call.Method.IsStream) && !envelope.HasError) AbortLateStream(json[envelope.Result]);
+            if ((call is null || call.Method.IsStream) && envelope.HasResult) AbortLateStream(json[envelope.Result]);
         }
         else if (!envelope.HasError)
         {

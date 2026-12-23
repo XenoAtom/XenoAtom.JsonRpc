@@ -134,11 +134,18 @@ public sealed class AttachmentTests
         var open = client.OpenAsync(folder, default);
         await using var values = client.WatchAsync(folder, default).GetAsyncEnumerator();
         var move = values.MoveNextAsync().AsTask();
+
+        // An answer counts only when its call has left.
+        for (var i = 0; i < 2; i++)
+        {
+            foreach (var attachment in (await two.ReceiveAsync(int.MaxValue, default))!.Value.Attachments) attachment.Dispose();
+        }
         _ = TakeAllAsync(two);
         await two.SendAsync(Message(json.Replace("ID", "1"), "a", "b"), default);
         await two.SendAsync(Message(json.Replace("ID", "2").Replace("[", """{"token":1,"values":[[""").Replace("]", "]]}"), "a", "b"), default);
-        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => open.WaitAsync(Expect.Limit));
-        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => move.WaitAsync(Expect.Limit));
+        var code = json.Contains("error") ? 5 : JsonRpcErrorCodes.InternalError;
+        await Expect.ErrorAsync(code, open);
+        await Expect.ErrorAsync(code, move);
 
         // The connection goes on, also after more attachments than the contract allows.
         var next = client.OpenAsync(folder, default);
