@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Security.Cryptography;
 
 namespace XenoAtom.JsonRpc;
@@ -23,7 +24,15 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     // It protects all fields that can change. Only the clock is read under it. It is never held during a call of the transport, a service, a converter, a timer or other code of the user:
     // with the memory transport a whole call, its method and its answer happen inside of one SendAsync.
     private readonly Lock _gate = new();
-    private readonly IJsonRpcTransport _transport;
+
+    // It only changes when it is opened, and nothing uses it before that, except its disposal.
+    private IJsonRpcTransport _transport;
+
+    /// <summary>The limit of the transport for one message. Before it is open there is none, and the calls that wait are checked then.</summary>
+    private int _maxAttachments;
+
+    /// <summary>Opens the transport, or <see langword="null"/> when the connection got an open one.</summary>
+    private readonly Func<CancellationToken, ValueTask<IJsonRpcTransport>>? _connect;
 
     private readonly CancellationTokenSource _closedSource = new();
     private readonly CancellationTokenSource _transportSource = new();
@@ -34,11 +43,16 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     // The end has two parts. From _isClosing on nothing new starts, and calls of this side only wait. Then the token Closed is cancelled.
     // Only after that _hasEnded is set and the calls are ended, so a provider that listens to Closed returns another connection for all of them.
     private bool _isStarted;
+
+    /// <summary>Whether the transport is not open yet. Until then all calls wait in the queue.</summary>
+    private bool _isConnecting;
     private bool _isClosing;
     private bool _hasEnded;
     private bool _isTransportDisposed;
     private JsonRpcException? _failure;
     private JsonRpcException? _endReason;
+
+    /// <summary>Whether <see cref="_endReason"/> is an answer to the calls: the other side has sent it, or the function that opens the transport has thrown it.</summary>
     private bool _isReasonOfOtherSide;
 
     /// <summary>Whether the connection ends because sending has failed. Then the other side can still give the reason.</summary>
@@ -74,10 +88,33 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     {
         ArgumentNullException.ThrowIfNull(transport);
         _transport = transport;
+        _maxAttachments = transport.MaxAttachments;
         _transportToken = _transportSource.Token;
         Options = options ?? JsonRpcOptions.Default;
         _methodsByUtf8 = _methods.GetAlternateLookup<ReadOnlySpan<byte>>();
         _contextSwitch = Options.Context is { } context ? new ContextSwitch(this, context) : null;
+    }
+
+    /// <summary>
+    /// Creates a connection that opens its transport when it starts, for example a WebSocket to another computer. So an <see cref="IJsonRpcConnectionProvider"/> can return it at once.
+    /// </summary>
+    /// <param name="connect">
+    /// Opens the transport, which the connection then owns. <see cref="Start"/> calls it once, so it must not block. The token is cancelled when the connection ends before.
+    /// The function sets its own limit of time, and can try several times.
+    /// </param>
+    /// <param name="options">The settings, or <see langword="null"/> for the default ones.</param>
+    /// <remarks>
+    /// <para>Until the transport is open, calls wait, each with its own deadline. A call that ends before is never sent.</para>
+    /// <para>An exception of the function ends the connection, and <see cref="Completion"/> fails. The calls that wait have certainly not run, so they go to the next connection of their provider, or fail with <see cref="JsonRpcErrorCodes.Unavailable"/>.
+    /// But a <see cref="JsonRpcException"/> with another code is an answer to all of them, for example <see cref="JsonRpcErrorCodes.Denied"/>: they fail with it at once.</para>
+    /// <para><see cref="CloseAsync"/> does not wait for the function. A transport that it still returns after that is disposed.</para>
+    /// </remarks>
+    public JsonRpcConnection(Func<CancellationToken, ValueTask<IJsonRpcTransport>> connect, JsonRpcOptions? options = null)
+        : this(UnopenedTransport.Instance, options)
+    {
+        ArgumentNullException.ThrowIfNull(connect);
+        _connect = connect;
+        _isConnecting = true;
     }
 
     /// <summary>Gets the connection of the caller, in a method of a service and in what it awaits. Elsewhere it is <see langword="null"/>.</summary>
@@ -97,7 +134,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
 
     /// <summary>
     /// Gets a task that ends when the connection has ended, none of its service methods runs anymore and their streams are disposed.
-    /// It fails with a <see cref="JsonRpcException"/> when there is a reason: the one that the other side sent, a message that is not allowed, or an exception of the transport.
+    /// It fails with a <see cref="JsonRpcException"/> when there is a reason: the one that the other side sent, a message that is not allowed, or an exception of the transport or of the function that opens it.
     /// </summary>
     public Task Completion => _completion.Task;
 
@@ -169,7 +206,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     public T GetClient<T>() where T : class => JsonRpcContract<T>.Info.CreateClient(this);
 
     /// <summary>
-    /// Starts to read messages. Calls that were made before are sent now.
+    /// Starts to read messages. Calls that were made before are sent now. When the connection opens its transport itself, both happen as soon as it is open.
     /// </summary>
     /// <exception cref="InvalidOperationException">The connection has already started or ended.</exception>
     public void Start()
@@ -180,15 +217,71 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             if (_isStarted) throw new InvalidOperationException("The connection has already started.");
             if (_isClosing) throw new InvalidOperationException("The connection has already ended.");
             _isStarted = true;
-            _isReading = true;
+            _isReading = !_isConnecting;
 
-            // The calls that wait are sent before those that come now.
-            isSender = _queue.Count > 0;
+            // The calls that wait are sent before those that come now. While the transport is opened, this counts as sending, so that all calls wait.
+            isSender = _isConnecting || _queue.Count > 0;
             _isSending = isSender;
         }
 
+        if (_connect is not null)
+        {
+            _ = ConnectAsync(_connect);
+            return;
+        }
         _ = ReadAsync();
         if (isSender) SendQueue();
+    }
+
+    /// <summary>Opens the transport, and then starts to read and sends the calls that wait.</summary>
+    private async Task ConnectAsync(Func<CancellationToken, ValueTask<IJsonRpcTransport>> connect)
+    {
+        IJsonRpcTransport transport;
+        int maxAttachments;
+        try
+        {
+            transport = await connect(_transportToken).ConfigureAwait(false) ?? throw new InvalidOperationException("The function returned no transport.");
+            maxAttachments = transport.MaxAttachments;
+        }
+        catch (Exception exception)
+        {
+            // An error with a code is an answer to all calls, as when the other side refuses them.
+            var reason = exception as JsonRpcException;
+            End(reason ?? new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The connection could not be opened.", exception), reason, EndMode.Dispose);
+            return;
+        }
+
+        bool isTooLate;
+        List<PendingCall>? refused = null;
+        lock (_gate)
+        {
+            isTooLate = _isClosing;
+            if (!isTooLate)
+            {
+                _transport = transport;
+                _maxAttachments = maxAttachments;
+                _isConnecting = false;
+                _isReading = true;
+                refused = RemoveCallsWithTooManyAttachments();
+            }
+        }
+
+        if (isTooLate)
+        {
+            try
+            {
+                await transport.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Nobody waits for it anymore.
+            }
+            return;
+        }
+
+        foreach (var call in refused ?? []) call.Refuse(AddResult.TooManyAttachments);
+        _ = ReadAsync();
+        SendQueue();
     }
 
     /// <summary>
@@ -200,7 +293,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     /// </returns>
     /// <remarks>
     /// Answers and one-way calls that wait are sent first, for at most one second when the other side does not read them.
-    /// It also works on a connection that was never started, for example to refuse the other side.
+    /// It also works on a connection that was never started, for example to refuse the other side. While the transport is still opened, nothing is sent and the attempt is cancelled.
     /// </remarks>
     public ValueTask CloseAsync(JsonRpcException? reason = null)
     {
@@ -245,6 +338,10 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         bool isFirst, hasEnded;
         lock (_gate)
         {
+            // Nobody can be told yet. A failure with a reason comes from the function that opens the transport.
+            var isRefused = _isConnecting && failure is not null;
+            if (_isConnecting) mode = EndMode.Dispose;
+
             // All under one lock: a send can fail at the same moment as $/closed is read, and must not replace its reason.
             isFirst = !_isClosing;
             hasEnded = _hasEnded;
@@ -262,7 +359,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             if (isFirst || (isOtherSide && reason is not null))
             {
                 _endReason = reason ?? failure;
-                _isReasonOfOtherSide = isOtherSide && reason is not null;
+                _isReasonOfOtherSide = (isOtherSide || isRefused) && reason is not null;
             }
 
             if (isFirst)
@@ -461,4 +558,18 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
 
     private static JsonRpcException CreateTransportFailure(Exception exception)
         => exception as JsonRpcException ?? new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The transport failed.", exception) { IsFromClient = true };
+
+    /// <summary>Stands for a transport that is not open yet.</summary>
+    private sealed class UnopenedTransport : IJsonRpcTransport
+    {
+        internal static readonly UnopenedTransport Instance = new();
+
+        public int MaxAttachments => int.MaxValue;
+
+        public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) => throw new UnreachableException();
+
+        public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken) => throw new UnreachableException();
+
+        public ValueTask DisposeAsync() => default;
+    }
 }

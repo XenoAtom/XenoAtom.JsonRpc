@@ -574,10 +574,10 @@ public sealed partial class JsonRpcConnection
     internal MessageAttachments? CreateAttachments(JsonRpcMethodInfo method) => method.MaxAttachments > 0 ? new MessageAttachments(this) : null;
 
     /// <summary>Gets how many attachments a call or an answer can have.</summary>
-    internal int GetMaxAttachments(JsonRpcMethodInfo method) => Math.Min(method.MaxAttachments, _transport.MaxAttachments);
+    internal int GetMaxAttachments(JsonRpcMethodInfo method) => Math.Min(method.MaxAttachments, TransportMaxAttachments);
 
     /// <summary>Gets how many attachments a message can have.</summary>
-    internal int TransportMaxAttachments => _transport.MaxAttachments;
+    internal int TransportMaxAttachments => Volatile.Read(ref _maxAttachments);
 
     /// <summary>
     /// Moves the read loop to <see cref="JsonRpcOptions.Context"/>. It is awaited itself, because a task does not continue directly when its thread has a <see cref="SynchronizationContext"/>.

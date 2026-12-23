@@ -16,6 +16,9 @@ public sealed partial class JsonRpcConnection
     // One thread at a time is the sender and calls the transport. What others send meanwhile waits here.
     private readonly Queue<OutgoingMessage> _queue = new();
     private long _queuedBytes;
+
+    /// <summary>Whether a call has ended while it was in the queue. Its message stays there until the room is needed.</summary>
+    private bool _hasEndedCallsInQueue;
     private bool _isSending;
 
     /// <summary>Whether sending has failed. Then <see cref="_isSending"/> stays set, so that nothing more is sent.</summary>
@@ -55,12 +58,12 @@ public sealed partial class JsonRpcConnection
     {
         OutgoingMessage message;
         bool isSender, isTimerNeeded;
-        var maxAttachments = call.Message.Attachments is null ? 0 : GetMaxAttachments(call.Method);
         lock (_gate)
         {
             if (_hasEnded && !(canWait && _canCallsWait && !_isTransportDisposed)) return AddResult.Ended;
             isSender = _isStarted && !_isSending && !_isClosing;
-            var result = TryRegister(call, isSender, maxAttachments, _queuedBytes, out message);
+            MakeRoom(call.Message.Length);
+            var result = TryRegister(call, isSender, _queuedBytes, out message);
             if (result != AddResult.Added) return result;
 
             if (isSender) _isSending = true;
@@ -81,9 +84,8 @@ public sealed partial class JsonRpcConnection
     {
         List<(PendingCall Call, AddResult Result)>? refused = null;
         var parts = new List<OutgoingMessage>(calls.Count);
-        var maxAttachments = calls.ConvertAll(call => call.Message.Attachments is null ? 0 : GetMaxAttachments(call.Method));
         OutgoingMessage message = default;
-        bool hasEnded, isSender = false, isTimerNeeded = false;
+        bool hasEnded, isSender = false, isSplit = false, isTimerNeeded = false;
         lock (_gate)
         {
             hasEnded = _hasEnded;
@@ -91,13 +93,13 @@ public sealed partial class JsonRpcConnection
             {
                 isSender = _isStarted && !_isSending && !_isClosing;
                 var due = long.MaxValue;
+                MakeRoom(calls.Sum(static call => call.Message.Length));
                 var queuedBytes = _queuedBytes;
-                for (var i = 0; i < calls.Count; i++)
+                foreach (var call in calls)
                 {
-                    var call = calls[i];
                     if (call.HasEnded) continue;
                     // Admit each call as if it were queued alone, in order. The whole group is enqueued only after this loop.
-                    var result = TryRegister(call, isSender, maxAttachments[i], queuedBytes, out var part);
+                    var result = TryRegister(call, isSender, queuedBytes, out var part);
                     if (result == AddResult.Added)
                     {
                         parts.Add(part);
@@ -114,8 +116,12 @@ public sealed partial class JsonRpcConnection
                 if (parts.Count > 0)
                 {
                     message = parts.Count == 1 ? parts[0] : new OutgoingMessage(default, Group: [.. parts]);
+
+                    // Only when the transport was opened after the calls had joined the group.
+                    isSplit = message.AttachmentCount > _maxAttachments;
+                    if (isSplit) EnqueueAlone(parts);
+                    else if (!isSender) Enqueue(message);
                     if (isSender) _isSending = true;
-                    else Enqueue(message);
                     isTimerNeeded = RequestTimer(due);
                 }
             }
@@ -134,14 +140,16 @@ public sealed partial class JsonRpcConnection
         {
             if (call.Connection is null) call.TryDrop();
         }
-        if (isSender) Send(message);
+        if (!isSender) return;
+        if (isSplit) SendQueue();
+        else Send(message);
     }
 
     /// <summary>Gives a call its id and its deadline when no limit is reached. Under the lock.</summary>
-    private AddResult TryRegister(PendingCall call, bool isSender, int maxAttachments, long queuedBytes, out OutgoingMessage message)
+    private AddResult TryRegister(PendingCall call, bool isSender, long queuedBytes, out OutgoingMessage message)
     {
         message = default;
-        if (call.Message.Attachments is { } attachments && attachments.Count > maxAttachments) return AddResult.TooManyAttachments;
+        if (call.Message.Attachments is { } attachments && attachments.Count > GetMaxAttachments(call.Method)) return AddResult.TooManyAttachments;
         if (call.IsCounted && _openCallCount >= Options.MaxCalls) return AddResult.TooManyCalls;
         if (call.Method.IsStream && _abandonedStreamCalls?.Count >= Options.MaxCalls) return AddResult.TooManyCalls;
 
@@ -179,6 +187,7 @@ public sealed partial class JsonRpcConnection
             id = call.Id;
             if (!IsPending(call)) return;
             RemovePending(call);
+            if (!call.IsSent) _hasEndedCallsInQueue = true;
             if (!call.IsSent || call.Method.IsOneWay) return;
             WatchForLateStream(call);
         }
@@ -413,14 +422,75 @@ public sealed partial class JsonRpcConnection
     /// <summary>Marks a message as sent, before the transport gets it. A call that has ended meanwhile does not leave. Under the lock.</summary>
     private bool TryLeave(OutgoingMessage message)
     {
-        if (message.Call is not { } call) return true;
-        if (IsPending(call) && !call.HasEnded)
-        {
-            call.IsSent = true;
-            return true;
-        }
+        if (!TryKeep(message)) return false;
+        message.Call?.IsSent = true;
+        return true;
+    }
+
+    /// <summary>Gives the buffer of a message back when its call has ended. Under the lock.</summary>
+    /// <returns><see langword="false"/> when the call has ended.</returns>
+    private bool TryKeep(OutgoingMessage message)
+    {
+        if (message.Call is not { } call || (IsPending(call) && !call.HasEnded)) return true;
         call.OnMessageSent(message.Buffer);
         return false;
+    }
+
+    /// <summary>Takes the calls that have ended out of the queue when a message would not fit otherwise. Without this, a transport that takes long to open would fill it for ever. Under the lock.</summary>
+    private void MakeRoom(long length)
+    {
+        if (!_hasEndedCallsInQueue || _queuedBytes + length <= Options.MaxQueuedBytes) return;
+        _hasEndedCallsInQueue = false;
+        for (var i = _queue.Count; i > 0; i--)
+        {
+            var message = _queue.Dequeue();
+            _queuedBytes -= message.Length;
+            if (message.Group is not null)
+            {
+                message = message with { Group = Array.FindAll(message.Group, TryKeep) };
+                if (message.Group.Length > 0) Enqueue(message);
+            }
+            else if (TryKeep(message))
+            {
+                Enqueue(message);
+            }
+        }
+    }
+
+    /// <summary>Queues the calls of a group that do not fit into one message. Under the lock.</summary>
+    private void EnqueueAlone(IEnumerable<OutgoingMessage> parts)
+    {
+        foreach (var part in parts)
+        {
+            part.Call!.IsSent = false;
+            Enqueue(part);
+        }
+    }
+
+    /// <summary>Takes the calls out of the queue that the transport cannot carry. Its limit is only known when it is open. Under the lock.</summary>
+    private List<PendingCall>? RemoveCallsWithTooManyAttachments()
+    {
+        List<PendingCall>? removed = null;
+        for (var i = _queue.Count; i > 0; i--)
+        {
+            var message = _queue.Dequeue();
+            _queuedBytes -= message.Length;
+            if (message.AttachmentCount <= _maxAttachments)
+            {
+                Enqueue(message);
+                continue;
+            }
+
+            var parts = message.Group ?? [message];
+            EnqueueAlone(parts.Where(part => part.AttachmentCount <= _maxAttachments));
+            foreach (var part in parts)
+            {
+                if (part.AttachmentCount <= _maxAttachments || !TryKeep(part)) continue;
+                RemovePending(part.Call!);
+                (removed ??= []).Add(part.Call!);
+            }
+        }
+        return removed;
     }
 
     /// <summary>Ends the calls of this side, or moves them to another connection.</summary>
@@ -567,6 +637,7 @@ public sealed partial class JsonRpcConnection
                 foreach (var call in expired)
                 {
                     RemovePending(call);
+                    if (!call.IsSent) _hasEndedCallsInQueue = true;
                     WatchForLateStream(call);
                 }
             }
@@ -615,6 +686,8 @@ public sealed partial class JsonRpcConnection
     private readonly record struct OutgoingMessage(MessageBuffer Buffer, PendingCall? Call = null, OutgoingMessage[]? Group = null)
     {
         internal int Length => Group is null ? Buffer.Length : Group.Sum(static part => part.LengthInGroup) + 1;
+
+        internal int AttachmentCount => Group is null ? Buffer.Attachments?.Count ?? 0 : Group.Sum(static part => part.AttachmentCount);
 
         internal int LengthInGroup => Buffer.Length + 1 + (Buffer.Attachments is { } attachments ? MessageWriter.GetAttachmentsMemberLength(attachments.Count) : 0);
     }

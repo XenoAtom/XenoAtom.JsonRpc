@@ -13,7 +13,7 @@ namespace XenoAtom.JsonRpc;
 /// </remarks>
 public interface IJsonRpcTransport : IAsyncDisposable
 {
-    /// <summary>Gets how many attachments one message can carry. The default is 0: a call or an answer with an attachment fails before it is sent.</summary>
+    /// <summary>Gets how many attachments one message can carry. The default is 0: a call or an answer with an attachment fails before it is sent. The connection reads this once, when it gets the transport.</summary>
     int MaxAttachments => 0;
 
     /// <summary>

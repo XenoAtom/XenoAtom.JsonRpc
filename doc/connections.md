@@ -33,6 +33,7 @@ public async Task<string> WorkAsync(CancellationToken cancellationToken)
 | Step | What happens |
 | :--- | :--- |
 | `new JsonRpcConnection(transport, options)` | Nothing is read yet. The connection owns the transport from now on. |
+| `new JsonRpcConnection(connect, options)` | The same with a function that opens the transport. `Start` calls it, and calls wait [until it is done](#when-a-connection-ends). |
 | `Serve<T>(service)` | Offers a contract. It is only possible before `Start`. Several connections can share one service, and the connection never disposes it. |
 | `Start()` | Reads messages, and sends the calls that were made before |
 | `GetClient<T>()` | Creates a client, at any time. Nobody checks that the other side serves the contract: when it does not, each call fails with `MethodNotFound`. |
@@ -127,31 +128,79 @@ In both cases the service is told, and the token of its method is cancelled. The
 
 ## When a connection ends
 
-A client asks an `IJsonRpcConnectionProvider` for the connection of each call. `JsonRpcConnection` is a provider that always returns itself. With one of your own, a client goes on after a service has started again:
+A client asks an `IJsonRpcConnectionProvider` for the connection of each call. `JsonRpcConnection` is a provider that always returns itself. With one of your own, a client goes on after the other side has started again. This one works with every transport:
 
 ```csharp
-public sealed class ReconnectingProvider(Func<JsonRpcConnection> connect) : IJsonRpcConnectionProvider
+public sealed class ReconnectingProvider(Func<CancellationToken, ValueTask<IJsonRpcTransport>> open, JsonRpcOptions? options = null) : IJsonRpcConnectionProvider, IAsyncDisposable
 {
     private readonly Lock _gate = new();
     private JsonRpcConnection? _connection;
+    private bool _isDisposed;
 
     public JsonRpcConnection GetConnection()
     {
         lock (_gate)
         {
-            if (_connection is null || _connection.Closed.IsCancellationRequested) _connection = connect();
+            if (_isDisposed) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The provider is disposed.");
+            if (_connection is null || _connection.Closed.IsCancellationRequested)
+            {
+                _connection = new JsonRpcConnection(ConnectAsync, options);
+                _connection.Start();
+            }
             return _connection;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        JsonRpcConnection? connection;
+        lock (_gate)
+        {
+            _isDisposed = true;
+            connection = _connection;
+        }
+        if (connection is not null) await connection.DisposeAsync();
+    }
+
+    private async ValueTask<IJsonRpcTransport> ConnectAsync(CancellationToken cancellationToken)
+    {
+        var delay = TimeSpan.FromMilliseconds(100);
+        while (true)
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            attempt.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                return await open(attempt.Token);
+            }
+            catch (Exception exception) when (exception is not JsonRpcException && !cancellationToken.IsCancellationRequested)
+            {
+                // Write the exception to your log
+            }
+
+            await Task.Delay(delay, cancellationToken);
+            if (delay < TimeSpan.FromSeconds(3)) delay *= 2;
         }
     }
 }
 ```
 
+It gets a function that opens the transport once, for example a WebSocket:
+
 ```csharp
-var provider = new ReconnectingProvider(Open);
+await using var provider = new ReconnectingProvider(async cancellationToken =>
+{
+    var webSocket = new ClientWebSocket();
+    await webSocket.ConnectAsync(address, cancellationToken);
+    return new JsonRpcWebSocketTransport(webSocket);
+});
 INotes notes = JsonRpcContract<INotes>.Info.CreateClient(provider);
 ```
 
-`Open` is a method of yours that creates a connection and starts it. `GetConnection` can be called by any thread and must not wait. When connecting takes time, connect in the background, and throw a `JsonRpcException` with `Unavailable` until it is done. The call then fails with this exception.
+- **`GetConnection` returns at once**, as every provider must. The connection opens its transport itself. Calls wait for it meanwhile, each with its own deadline.
+- **The loop tries again for ever**, and waits a little longer after each attempt. The longest wait is shorter than the deadline of 10 seconds, so a call finds a service that has just started again. When there is none, the call fails with `DeadlineExceeded`, and `MayHaveRun` is `false`.
+- **To give up**, let the exception leave the loop. The calls that wait then fail with `Unavailable`, and this exception is inside of theirs. The next call starts again.
+- **When a new attempt cannot help**, for example after a wrong password, throw a `JsonRpcException` in the function. With another code than `Unavailable`, all calls that wait fail with this code and message.
 
 What happens with the calls that are open when the connection ends:
 
