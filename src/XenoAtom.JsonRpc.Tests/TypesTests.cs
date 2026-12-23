@@ -60,6 +60,47 @@ public sealed partial class TypesTests
         foreach (var options in Options) Assert.Throws<Exception>(() => JsonSerializer.Deserialize("""{"radius":1}""", JsonRpcTypes.Get<Shape>(options)));
     }
 
+    /// <summary>C# can convert null to such a struct, but null for <c>Label?</c> means that there is none.</summary>
+    [TestMethod]
+    public async Task NullForAStructWithAConversion()
+    {
+        var (one, two) = JsonRpcMemoryTransport.CreatePair();
+        await using var service = new JsonRpcConnection(one);
+        service.Serve<ILabels>(new Labels());
+        service.Start();
+        await using var connection = new JsonRpcConnection(two);
+        connection.Start();
+        var client = connection.GetClient<ILabels>();
+        Assert.AreEqual("none", await client.GetTextAsync(null, default));
+        Assert.AreEqual("a", await client.GetTextAsync("a", default));
+        Assert.IsNull(await client.FindAsync("none", default));
+        Assert.AreEqual<Label?>("b", await client.FindAsync("b", default));
+    }
+
+    [JsonRpcContract("test.labels", 1, Json = typeof(LabelJson))]
+    internal interface ILabels
+    {
+        Task<string> GetTextAsync(Label? label, CancellationToken cancellationToken);
+
+        Task<Label?> FindAsync(string text, CancellationToken cancellationToken);
+    }
+
+    internal readonly record struct Label(string Text)
+    {
+        public static implicit operator Label(string text) => new(text);
+    }
+
+    private sealed class Labels : ILabels
+    {
+        public Task<string> GetTextAsync(Label? label, CancellationToken cancellationToken) => Task.FromResult(label is { } value ? value.Text : "none");
+
+        public Task<Label?> FindAsync(string text, CancellationToken cancellationToken) => Task.FromResult(text == "none" ? default(Label?) : new Label(text));
+    }
+
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+    [JsonSerializable(typeof(Label))]
+    internal sealed partial class LabelJson : JsonSerializerContext;
+
     public sealed record Item(int Count);
 
     [JsonDerivedType(typeof(Circle), "circle")]

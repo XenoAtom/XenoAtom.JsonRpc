@@ -330,7 +330,7 @@ file sealed class HandWrittenContract : global::XenoAtom.JsonRpc.JsonRpcContract
             {
                 case 0: kind = global::XenoAtom.JsonRpc.Generated.JsonRpcReader.Get(ref json, Json.RequestStateKind); break;
                 case 1: query = global::XenoAtom.JsonRpc.Generated.JsonRpcReader.Get(ref json, Json.RequestQuery); break;
-                case 2: age = json.TokenType == global::System.Text.Json.JsonTokenType.Null ? null : global::XenoAtom.JsonRpc.Generated.JsonRpcReader.GetTimeSpan(ref json); break;
+                case 2: age = json.TokenType == global::System.Text.Json.JsonTokenType.Null ? default(global::System.TimeSpan?) : global::XenoAtom.JsonRpc.Generated.JsonRpcReader.GetTimeSpan(ref json); break;
                 case 3: data = global::XenoAtom.JsonRpc.Generated.JsonRpcReader.GetBytes(ref json); break;
             }
         }

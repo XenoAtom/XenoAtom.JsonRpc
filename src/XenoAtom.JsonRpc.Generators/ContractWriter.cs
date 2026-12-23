@@ -192,7 +192,9 @@ internal sealed class ContractWriter
             for (var i = 0; i < code.Parameters.Count; i++)
             {
                 var parameter = code.Parameters[i];
-                var isNull = parameter.Model.Type.CanBeNull ? "json.TokenType == global::System.Text.Json.JsonTokenType.Null ? null : " : "";
+                // Not null for a value type: C# would first convert it to a reference type that has an implicit conversion, and the struct would not be null.
+                var type = parameter.Model.Type;
+                var isNull = type.CanBeNull ? $"json.TokenType == global::System.Text.Json.JsonTokenType.Null ? {(type.IsValueType ? $"default({type.NullableCode})" : "null")} : " : "";
                 Line($"case {Literals.ToText(i)}: {parameter.Identifier} = {isNull}{GetRead(parameter)}; break;");
             }
 

@@ -116,7 +116,7 @@ internal sealed class HandWrittenContract : JsonRpcContractInfo<IHandWritten>
             {
                 case 0: kind = JsonRpcReader.Get(ref json, Json.StateKindParameter); break;
                 case 1: query = JsonRpcReader.Get(ref json, Json.QueryParameter); break;
-                case 2: age = json.TokenType == JsonTokenType.Null ? null : JsonRpcReader.GetTimeSpan(ref json); break;
+                case 2: age = json.TokenType == JsonTokenType.Null ? default(TimeSpan?) : JsonRpcReader.GetTimeSpan(ref json); break;
                 case 3: data = JsonRpcReader.GetBytes(ref json); break;
             }
         }
