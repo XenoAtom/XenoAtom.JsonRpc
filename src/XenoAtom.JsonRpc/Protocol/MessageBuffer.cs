@@ -56,7 +56,7 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end, Message
     {
         var copy = ArrayPool<byte>.Shared.Rent(end);
         Array.AsSpan(MaxPrefixLength, end - MaxPrefixLength).CopyTo(copy.AsSpan(MaxPrefixLength));
-        return new MessageBuffer(copy, MaxPrefixLength, end, Attachments);
+        return new MessageBuffer(copy, 0, end, Attachments);
     }
 
     /// <summary>Gets the content of a call without its beginning, to keep it for longer.</summary>
@@ -67,7 +67,8 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end, Message
     {
         var array = ArrayPool<byte>.Shared.Rent(MaxPrefixLength + content.Length);
         content.CopyTo(array, MaxPrefixLength);
-        return new MessageBuffer(array, MaxPrefixLength, MaxPrefixLength + content.Length, attachments);
+        // Like MessageWriter.Detach, a call without its id includes the reserved prefix.
+        return new MessageBuffer(array, 0, MaxPrefixLength + content.Length, attachments);
     }
 
     /// <summary>Gives the buffer back, and disposes the attachments of an answer. Nobody can still read it.</summary>

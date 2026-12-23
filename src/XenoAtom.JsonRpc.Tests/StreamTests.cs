@@ -117,6 +117,25 @@ public sealed class StreamTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ClientTracesStreamCalls(bool hasParameters)
+    {
+        var (connection, peer) = Peer.Connect();
+        await using var lifetime = connection;
+        using var activity = new Activity("stream caller").SetIdFormat(ActivityIdFormat.W3C).Start();
+        peer.OnMessage = message => _ = peer.SendAsync("""{"jsonrpc":"2.0","id":1,"result":{"values":[1]}}""");
+        var client = connection.GetClient<IStreams>();
+        await using var values = (hasParameters ? client.CountAsync(1, default) : client.WatchAsync(default)).GetAsyncEnumerator();
+
+        Assert.IsTrue(await values.MoveNextAsync().AsTask().WaitAsync(Expect.Limit));
+        Assert.AreEqual(1, values.Current);
+        var call = hasParameters ? "\"method\":\"test.stream/count\",\"params\":{\"count\":1}" : "\"method\":\"test.stream/watch\"";
+        Assert.AreEqual($$"""{"jsonrpc":"2.0","id":1,{{call}},"traceparent":"{{activity.Id}}"}""", peer.Take());
+        Assert.IsFalse(await values.MoveNextAsync());
+    }
+
+    [TestMethod]
     [DataRow("""{}""", "")]
     [DataRow("""{"values":null,"token":null}""", "")]
     [DataRow("""{"values":[1,2],"other":[{"token":1}]}""", "1 2")]
