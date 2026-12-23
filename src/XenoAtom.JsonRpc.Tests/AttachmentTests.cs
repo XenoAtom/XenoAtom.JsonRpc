@@ -167,7 +167,7 @@ public sealed class AttachmentTests
         {
             foreach (var attachment in (await two.ReceiveAsync(int.MaxValue, default))!.Value.Attachments) attachment.Dispose();
         }
-        _ = TakeAllAsync(two);
+        var third = TakeAllAsync(two, "\"id\":3");
         await two.SendAsync(Message(json.Replace("ID", "1"), "a", "b"), default);
         await two.SendAsync(Message(json.Replace("ID", "2").Replace("[", """{"token":1,"values":[[""").Replace("]", "]]}"), "a", "b"), default);
         var code = json.Contains("error") ? 5 : JsonRpcErrorCodes.InternalError;
@@ -176,6 +176,8 @@ public sealed class AttachmentTests
 
         // The connection goes on, also after more attachments than the contract allows.
         var next = client.OpenAsync(folder, default);
+        await third.WaitAsync(Expect.Limit);
+        _ = TakeAllAsync(two);
         await two.SendAsync(Message("""{"jsonrpc":"2.0","id":3,"result":[]}""", "a", "b", "c", "d"), default);
         Assert.AreEqual("The answer of test.files/open has 4 attachments, but the client can take only 3.", (await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, next)).Message);
         await connection.CloseAsync();
@@ -351,7 +353,7 @@ public sealed class AttachmentTests
         SpinWait.SpinUntil(() => disposals.Count == 3, Expect.Limit);
         CollectionAssert.AreEqual(new[] { true, true, true }, disposals.ToArray());
 
-        void UseConnection() => disposals.Enqueue(Task.Run(() => { _ = connection.GetClient<IFiles>().PingAsync(default); }).Wait(TimeSpan.FromSeconds(3)));
+        void UseConnection() => disposals.Enqueue(CanBeUsedByAnotherThread(connection));
     }
 
     [TestMethod]
@@ -389,7 +391,7 @@ public sealed class AttachmentTests
         await connection.Completion.WaitAsync(Expect.Limit);
 
         // The disposal can wait for another thread that needs the same connection.
-        void UseConnection() => disposals.Enqueue(Task.Run(() => { _ = connection.GetClient<IFiles>().PingAsync(default); }).Wait(TimeSpan.FromSeconds(3)));
+        void UseConnection() => disposals.Enqueue(CanBeUsedByAnotherThread(connection));
     }
 
     [TestMethod]
@@ -611,12 +613,23 @@ public sealed class AttachmentTests
         return (service, clientConnection, clientConnection.GetClient<IFiles>());
     }
 
+    /// <summary>Checks that the lock of the connection is free. The thread is a new one, because the pool can need seconds for one more.</summary>
+    private static bool CanBeUsedByAnotherThread(JsonRpcConnection connection)
+    {
+        var thread = new Thread(() => _ = connection.GetClient<IFiles>().PingAsync(default));
+        thread.Start();
+        return thread.Join(TimeSpan.FromSeconds(3));
+    }
+
     /// <summary>Reads what comes, and disposes its attachments.</summary>
-    private static async Task TakeAllAsync(IJsonRpcTransport transport)
+    /// <param name="last">A text of the last message to read. Without it, this reads until the end of the transport.</param>
+    private static async Task TakeAllAsync(IJsonRpcTransport transport, string? last = null)
     {
         while (await transport.ReceiveAsync(int.MaxValue, default) is { } message)
         {
+            var isLast = last is not null && Encoding.UTF8.GetString(message.Json.Span).Contains(last, StringComparison.Ordinal);
             foreach (var attachment in message.Attachments) attachment.Dispose();
+            if (isLast) return;
         }
     }
 }
