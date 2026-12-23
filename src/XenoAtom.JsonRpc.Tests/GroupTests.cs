@@ -534,6 +534,37 @@ public sealed class GroupTests
     }
 
     [TestMethod]
+    public async Task AnswerIsSentWhenTheConnectionClosesWhileItsGroupIsRead()
+    {
+        // The method of the first call has ended. The second call closes the connection, and is not a call that runs. So sending the group fails for the peer.
+        Action close = static () => { };
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { OnFailure = _ => close() }, new HandWrittenService { Add = static (left, right, _) => new(left + right) });
+        close = () => _ = connection.CloseAsync();
+        _ = peer.SendAsync("""[{"jsonrpc":"2.0","id":1,"method":"test.hand/add","params":[1,2]},{"jsonrpc":"2.0","method":"unknown"}]""");
+        await connection.Completion.WaitAsync(Expect.Limit);
+        Assert.AreEqual("""[{"jsonrpc":"2.0","id":1,"result":3}]""", peer.Take());
+        Assert.AreEqual("""{"jsonrpc":"2.0","method":"$/closed","params":{"last":1}}""", peer.Take());
+        Assert.IsEmpty(peer.Received);
+    }
+
+    [TestMethod]
+    public async Task SecondMessageOfAGroupIsSentWhenTheConnectionClosesDuringTheFirst()
+    {
+        // Both answers are ready, but do not fit into one message.
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxMessageBytes = 1024 }, new LargeService());
+        peer.OnMessage = message =>
+        {
+            if (message.Contains("\"id\":1", StringComparison.Ordinal)) _ = connection.CloseAsync();
+        };
+        _ = peer.SendAsync("""[{"jsonrpc":"2.0","id":1,"method":"test.large/get","params":[700]},{"jsonrpc":"2.0","id":2,"method":"test.large/get","params":[700]}]""");
+        await connection.Completion.WaitAsync(Expect.Limit);
+        Assert.Contains("\"id\":1", peer.Take());
+        Assert.Contains("\"id\":2", peer.Take());
+        Assert.Contains("$/closed", peer.Take());
+        Assert.IsEmpty(peer.Received);
+    }
+
+    [TestMethod]
     public async Task CallsOfAServiceDoNotJoinTheGroupOfTheCaller()
     {
         // With the memory transport the service runs on this thread, while the client cancels inside of its group.

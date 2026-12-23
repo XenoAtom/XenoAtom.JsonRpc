@@ -294,16 +294,17 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
             // From callbacks of the user.
         }
 
-        // After this, an answer is not sent anymore.
-        if (mode == EndMode.Tell) FlushGroups();
-
         TaskCompletionSource? pause;
+        List<MessageBuffer>? dropped;
         lock (_gate)
         {
+            // An answer that is ready before this is sent, also in a group. Later ones are not.
             _hasEnded = true;
+            dropped = EndGroups(areSent: mode == EndMode.Tell);
             pause = _pause;
             _pause = null;
         }
+        foreach (var message in dropped ?? []) message.Release();
         pause?.TrySetResult();
         _contextSwitch?.Resume();
 

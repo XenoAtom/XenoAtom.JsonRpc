@@ -26,6 +26,9 @@ public sealed partial class JsonRpcConnection
     private int _streamReadCount;
     private long _lastStarted;
 
+    /// <summary>The groups that wait for answers. Most connections have none.</summary>
+    private List<GroupAnswer>? _openGroups;
+
     /// <summary>Whether the read loop runs.</summary>
     private bool _isReading;
 
@@ -156,6 +159,11 @@ public sealed partial class JsonRpcConnection
     private void ProcessGroup(ReadOnlySpan<byte> json, ReceivedAttachments? attachments)
     {
         var group = new GroupAnswer(this);
+        lock (_gate)
+        {
+            if (!_hasEnded) (_openGroups ??= []).Add(group);
+        }
+
         var reader = ErrorReader.CreateReader(json);
         reader.Read();
         int count = 0, callCount = 0, attachmentStart = 0;
@@ -189,7 +197,7 @@ public sealed partial class JsonRpcConnection
         }
 
         if (count == 0) Post(WriteError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "Invalid request")));
-        group.Skip();
+        EndGroup(group);
     }
 
     /// <summary>Refuses a call because its group has too many. What is no call gets no answer here: it could be a very long list.</summary>
@@ -279,7 +287,6 @@ public sealed partial class JsonRpcConnection
         switch (result)
         {
             case StartResult.Started:
-                if (call.HasId) group?.Expect();
                 break;
             case StartResult.Ended:
                 return;
@@ -381,6 +388,7 @@ public sealed partial class JsonRpcConnection
             if (call.HasId)
             {
                 _serviceCalls.Add(call.Id, call);
+                if (call.Group is { } group) group.OpenCount++;
                 if (call.Id.Text is null) _lastStarted = Math.Max(_lastStarted, call.Id.Number);
             }
             return StartResult.Started;
@@ -401,14 +409,61 @@ public sealed partial class JsonRpcConnection
             return;
         }
 
-        if (!isExpected) group.Expect();
+        bool isSender = false, isDropped;
+        MessageBuffer message = default;
+        lock (_gate)
+        {
+            isDropped = _hasEnded;
+            if (!isDropped)
+            {
+                if (!isExpected) group.OpenCount++;
+                isSender = AddToGroup(group, answer, out message);
+            }
+        }
+
+        if (isDropped) answer.Release();
+        else if (isSender) Send(new OutgoingMessage(message));
+    }
+
+    /// <summary>Adds an answer to those of its group, and queues what is complete or full. Under the lock.</summary>
+    /// <returns>Whether this thread has to send the message now.</returns>
+    private bool AddToGroup(GroupAnswer group, in MessageBuffer answer, out MessageBuffer message)
+    {
+        // Those that wait leave before an answer that does not fit.
+        var isSender = group.TryTakeFull(answer, out message) && AddMessage(message);
         group.Add(answer);
+        if (TryEndGroup(group, out var last) && AddMessage(last))
+        {
+            message = last;
+            isSender = true;
+        }
+        return isSender;
+    }
+
+    /// <summary>Ends the wait for one answer. Under the lock.</summary>
+    /// <returns>Whether it was the last one, and there is a message to send.</returns>
+    private bool TryEndGroup(GroupAnswer group, out MessageBuffer message)
+    {
+        message = default;
+        if (--group.OpenCount > 0) return false;
+        _openGroups?.Remove(group);
+        return group.TryTake(out message);
+    }
+
+    /// <summary>Sends the answers of a group that was read, when there are all.</summary>
+    private void EndGroup(GroupAnswer group)
+    {
+        MessageBuffer message;
+        bool isSender;
+        lock (_gate) isSender = TryEndGroup(group, out message) && AddMessage(message);
+        if (isSender) Send(new OutgoingMessage(message));
     }
 
     /// <summary>Forgets a call whose method has ended, and sends its answer.</summary>
     internal void EndServiceCall(JsonRpcCall call, MessageBuffer? answer)
     {
         bool isSender = false, isDropped = false, isLast;
+        MessageBuffer message = default;
         lock (_gate)
         {
             // Before the answer is sent, because the other side can make its next call at once.
@@ -425,17 +480,17 @@ public sealed partial class JsonRpcConnection
             if (call.Next is not null) call.Next.Previous = call.Previous;
             if (_serviceCallCount == 0 && _serviceCalls.Capacity > MaxIdleCapacity * 2) _serviceCalls.TrimExcess();
 
-            if (answer is { } buffer && call.Group is null)
+            if (answer is { } buffer)
             {
                 isDropped = _hasEnded;
-                if (!isDropped) isSender = AddMessage(buffer);
+                message = buffer;
+                if (!isDropped) isSender = call.Group is null ? AddMessage(buffer) : AddToGroup(call.Group, buffer, out message);
             }
             isLast = _hasEnded && !IsServing;
         }
 
-        if (isDropped) answer.GetValueOrDefault().Release();
-        else if (isSender) Send(new OutgoingMessage(answer.GetValueOrDefault()));
-        else if (answer is { } part) call.Group?.Add(part);
+        if (isDropped) message.Release();
+        else if (isSender) Send(new OutgoingMessage(message));
         if (isLast) CompleteWhenDone();
     }
 
@@ -454,18 +509,20 @@ public sealed partial class JsonRpcConnection
         foreach (var stream in streams ?? []) stream.End();
     }
 
-    /// <summary>Sends the answers of the groups that are not complete, before the connection closes.</summary>
-    private void FlushGroups()
+    /// <summary>Queues the answers that wait in groups, when the connection closes and the other methods are cancelled. Under the lock.</summary>
+    /// <param name="areSent">Whether something is still sent.</param>
+    /// <returns>What is not sent and has to be released, or <see langword="null"/>.</returns>
+    private List<MessageBuffer>? EndGroups(bool areSent)
     {
-        HashSet<GroupAnswer>? groups = null;
-        lock (_gate)
+        List<MessageBuffer>? dropped = null;
+        foreach (var group in _openGroups ?? [])
         {
-            for (var call = _firstServiceCall; call is not null; call = call.Next)
-            {
-                if (call.Group is not null) (groups ??= []).Add(call.Group);
-            }
+            if (!group.TryTake(out var message)) continue;
+            if (areSent) Enqueue(new OutgoingMessage(message));
+            else (dropped ??= []).Add(message);
         }
-        foreach (var group in groups ?? []) group.Flush();
+        _openGroups = null;
+        return dropped;
     }
 
     /// <summary>Gets a task to wait for when too many answers wait for the other side.</summary>
