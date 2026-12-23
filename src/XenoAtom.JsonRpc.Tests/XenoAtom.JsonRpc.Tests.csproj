@@ -3,6 +3,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- MSTest blocks a thread of the pool for each test that runs, up to one for each core. When the PC has little free memory, .NET adds new threads only after many seconds, and calls and timers stand still. -->
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
