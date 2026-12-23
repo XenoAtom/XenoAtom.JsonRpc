@@ -355,6 +355,44 @@ public sealed class AttachmentTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task WaitingAnswerOfAGroupAtTheEndOfTheConnection(bool isClosing)
+    {
+        // The answer of the first call waits for the second one, which does not end before the connection.
+        var gate = new TaskCompletionSource<Handle[]>();
+        var (one, two) = CreatePair();
+        var connection = new JsonRpcConnection(one);
+        var disposals = new ConcurrentQueue<bool>();
+        var service = new FileService(_all) { Open = (name, _) => name == "a" ? Task.FromResult(new[] { _all.Create("file", UseConnection) }) : gate.Task };
+        connection.Serve<IFiles>(service);
+        connection.Start();
+        await two.SendAsync(Message("""[{"jsonrpc":"2.0","id":1,"method":"test.files/open","params":[{"$fd":0}],"attachments":1},{"jsonrpc":"2.0","id":2,"method":"test.files/open","params":[{"$fd":0}],"attachments":1}]""", "a", "b"), default);
+        SpinWait.SpinUntil(() => service.Calls.Count == 2, Expect.Limit);
+        Assert.IsEmpty(disposals);
+        if (isClosing)
+        {
+            _ = connection.CloseAsync();
+            var answer = (await two.ReceiveAsync(int.MaxValue, default).AsTask().WaitAsync(Expect.Limit))!.Value;
+            StringAssert.Contains(Encoding.UTF8.GetString(answer.Json.Span), "\"id\":1");
+            Assert.HasCount(1, answer.Attachments);
+            answer.Attachments[0].Dispose();
+            _ = TakeAllAsync(two);
+        }
+        else
+        {
+            await two.DisposeAsync();
+        }
+        SpinWait.SpinUntil(() => disposals.Count == 1, Expect.Limit);
+        CollectionAssert.AreEqual(new[] { true }, disposals.ToArray());
+        gate.SetResult([]);
+        await connection.Completion.WaitAsync(Expect.Limit);
+
+        // The disposal can wait for another thread that needs the same connection.
+        void UseConnection() => disposals.Enqueue(Task.Run(() => { _ = connection.GetClient<IFiles>().PingAsync(default); }).Wait(TimeSpan.FromSeconds(3)));
+    }
+
+    [TestMethod]
     public async Task ValuesOfAStream()
     {
         var (service, _, client) = Connect();
