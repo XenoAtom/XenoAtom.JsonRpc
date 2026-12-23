@@ -162,6 +162,23 @@ public sealed class ObjectTests
     }
 
     [TestMethod]
+    public void ObjectMetadataCannotHaveTheNameOfItsContractClass()
+    {
+        GeneratorHost.GenerateValid(GeneratorHost.Compile($$"""
+            [JsonRpcContract("test", 1, MaxAttachments = 1)]
+            public interface IObject_thing
+            {
+                Task<IThingContract> OpenAsync({{Token}});
+                Task<IThingContract_2> OpenOtherAsync({{Token}});
+            }
+            [JsonRpcObject]
+            public interface IThingContract : IAsyncDisposable;
+            [JsonRpcObject]
+            public interface IThingContract_2 : IAsyncDisposable;
+            """));
+    }
+
+    [TestMethod]
     public void NamesAndFlags()
     {
         var file = GeneratorHost.GenerateValid(GeneratorHost.Compile(Contract)).Single().Value.Replace("global::XenoAtom.JsonRpc.Generated.", "");
