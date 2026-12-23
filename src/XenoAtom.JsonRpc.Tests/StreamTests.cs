@@ -980,6 +980,100 @@ public sealed class StreamTests
         StringAssert.Contains(peer.Received.Last(), "$/enumerator/abort");
     }
 
+    /// <summary>Another thread can dispose the enumerator at the moment when the reader asks for the next value.</summary>
+    [TestMethod]
+    public async Task DisposeWhileMoveNextBeginsEndsTheStream()
+    {
+        var openCount = 0;
+        var pair = new StreamPair(new StreamService { Count = (_, _) => NumbersAsync() });
+        using var first = new CancellationTokenSource();
+        using var second = new CancellationTokenSource();
+        for (var i = 0; i < 200; i++)
+        {
+            // Two tokens, so the enumerator has a source of its own to dispose.
+            var values = pair.Client.CountAsync(0, first.Token).GetAsyncEnumerator(second.Token);
+            Assert.IsTrue(await values.MoveNextAsync());
+            using var barrier = new Barrier(2);
+            var reader = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                while (await values.MoveNextAsync())
+                {
+                }
+            });
+            var disposer = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                Thread.SpinWait(i % 64);
+                await values.DisposeAsync();
+            });
+            await Task.WhenAll(reader, disposer).WaitAsync(Expect.Limit);
+        }
+        await WaitUntilAsync(() => Volatile.Read(ref openCount) == 0);
+
+        async IAsyncEnumerable<int> NumbersAsync()
+        {
+            Interlocked.Increment(ref openCount);
+            try
+            {
+                for (var i = 0; ; i++) yield return i;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref openCount);
+                await Task.CompletedTask;
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task DisposeWhileAnIdempotentStreamChangesItsConnection()
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            var pairs = new List<StreamPair>();
+            var streams = new List<TestStream<int>>();
+            var client = JsonRpcContract<IStreams>.Info.CreateClient(new Provider(() =>
+            {
+                if (pairs.Count == 0 || pairs[^1].ClientConnection.Closed.IsCancellationRequested) pairs.Add(new StreamPair(new StreamService { Watch = _ => Open() }));
+                return pairs[^1].ClientConnection;
+            }));
+            var values = client.WatchAsync(default).GetAsyncEnumerator();
+            Assert.IsTrue(await values.MoveNextAsync());
+            var move = values.MoveNextAsync().AsTask();
+
+            var first = pairs[0].ServiceConnection;
+            using var barrier = new Barrier(2);
+            var close = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await first.CloseAsync();
+            });
+            var dispose = Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                Thread.SpinWait(i * 10);
+                await values.DisposeAsync();
+            });
+            await Task.WhenAll(close, dispose, move).WaitAsync(Expect.Limit);
+
+            // The next connection can have opened the stream before the disposal, but it does not stay open there.
+            foreach (var stream in streams.ToArray())
+            {
+                await stream.Disposed.Task.WaitAsync(Expect.Limit);
+                Assert.IsNull(stream.Error);
+            }
+
+            TestStream<int> Open()
+            {
+                var stream = new TestStream<int>();
+                stream.Send(1);
+                streams.Add(stream);
+                return stream;
+            }
+        }
+    }
+
     [TestMethod]
     public async Task StreamRunsOnTheContextOfTheConnection()
     {

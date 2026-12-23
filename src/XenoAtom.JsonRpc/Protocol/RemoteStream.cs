@@ -26,7 +26,7 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
         private readonly CancellationTokenSource? _linkedSource;
         private readonly CancellationToken _cancellationToken;
 
-        // It only protects the few fields that DisposeAsync shares with a MoveNextAsync that still runs.
+        // DisposeAsync can come from another thread while MoveNextAsync runs or begins. This protects the fields that they share.
         private readonly Lock _gate = new();
         private bool _isFetching;
         private bool _isDisposed;
@@ -66,17 +66,22 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
 
         public ValueTask<bool> MoveNextAsync()
         {
-            if (_isDisposed) return new ValueTask<bool>(false);
-            if (_isFetching) throw new InvalidOperationException("The previous MoveNextAsync has not ended.");
-            if (_cancellationToken.IsCancellationRequested)
+            var isCancelled = _cancellationToken.IsCancellationRequested;
+            lock (_gate)
             {
-                Stop();
-                return ValueTask.FromCanceled<bool>(_cancellationToken);
+                if (_isDisposed) return new ValueTask<bool>(false);
+                if (_isFetching) throw new InvalidOperationException("The previous MoveNextAsync has not ended.");
+                if (!isCancelled)
+                {
+                    if (MoveInValues()) return new ValueTask<bool>(true);
+                    if (_isStarted && _token is null) return new ValueTask<bool>(false);
+                    _isFetching = true;
+                }
             }
 
-            if (MoveInValues()) return new ValueTask<bool>(true);
-            if (_isStarted && _token is null) return new ValueTask<bool>(false);
-            return new ValueTask<bool>(FetchAsync());
+            if (!isCancelled) return new ValueTask<bool>(FetchAsync());
+            Stop();
+            return ValueTask.FromCanceled<bool>(_cancellationToken);
         }
 
         public ValueTask DisposeAsync()
@@ -102,10 +107,9 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
             return true;
         }
 
-        /// <summary>Gets values until there is one or the stream has ended.</summary>
+        /// <summary>Gets values until there is one or the stream has ended. The caller has set <see cref="_isFetching"/>.</summary>
         private async Task<bool> FetchAsync()
         {
-            lock (_gate) _isFetching = true;
             try
             {
                 while (true)
@@ -115,8 +119,8 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
                     {
                         if (_isDisposed) return false;
                         if (MoveInValues()) return true;
+                        if (_token is null) return false;
                     }
-                    if (_token is null) return false;
                 }
             }
             catch (Exception) when (_isDisposed)
@@ -143,7 +147,14 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
         /// <summary>Makes one call for values: the one of the method, or one for the next values.</summary>
         private async Task AskAsync()
         {
-            if (_token is { } token)
+            byte[]? token;
+            lock (_gate)
+            {
+                if (_isDisposed) return;
+                token = _token;
+            }
+
+            if (token is not null)
             {
                 var next = new PendingValues<T>(_connection!, EnumeratorMethods.Next, MessageWriter.WriteTokenCall(EnumeratorMethods.Next, token), _stream.Type, _stream.Method, _cancellationToken)
                 {
@@ -164,7 +175,10 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
                 catch (Exception exception)
                 {
                     // An error of the other side has ended the stream there.
-                    if (next.HasErrorAnswer) _token = null;
+                    if (next.HasErrorAnswer)
+                    {
+                        lock (_gate) _token = null;
+                    }
                     Stop();
                     if (next.HasErrorAnswer || _hasMoved || !_stream.Method.IsIdempotent || _isDisposed || exception is not JsonRpcException { Code: JsonRpcErrorCodes.Unavailable }) throw;
                 }
@@ -173,8 +187,13 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
                 _hasMoved = true;
             }
 
-            var isAgain = _isStarted;
-            _isStarted = true;
+            bool isAgain;
+            lock (_gate)
+            {
+                if (_isDisposed) return;
+                isAgain = _isStarted;
+                _isStarted = true;
+            }
             var first = new PendingValues<T>(_stream.Provider, _stream.Method, MessageBuffer.FromArray(_stream.Call, _stream.Attachments is { } attachments ? new MessageAttachments(attachments) : null), _stream.Type, _stream.Method, _cancellationToken) { HasMoved = _hasMoved, MayHaveRun = isAgain };
             first.Start();
             var firstValues = await first.Task.ConfigureAwait(false);
@@ -210,9 +229,9 @@ internal sealed class RemoteStream<T>(IJsonRpcConnectionProvider provider, JsonR
                 next = _next;
                 _values = [];
                 _next = 0;
+                _isStarted = true;
             }
 
-            _isStarted = true;
             attachments?.DisposeFrom(next);
             if (token is not null) _connection!.AbortStream(token);
         }
