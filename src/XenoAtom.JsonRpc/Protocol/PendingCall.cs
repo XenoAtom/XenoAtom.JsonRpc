@@ -150,7 +150,9 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         catch (Exception exception)
         {
             JsonRpcAttachments.Received?.DisposeTaken();
-            SetException(CreateUnreadableAnswer(exception));
+            var error = CreateUnreadableAnswer(exception);
+            if (Message.Attachments is null) SetException(error);
+            else EndAfterHold(() => SetException(error));
         }
         return true;
     }
@@ -197,7 +199,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         Send();
     }
 
-    /// <summary>Reads the result and ends the task with it.</summary>
+    /// <summary>Reads the result and ends the task with it, by <see cref="EndAfterHold"/> when the call has attachments.</summary>
     protected abstract void SetResult(ReadOnlySpan<byte> json);
 
     protected abstract void SetException(JsonRpcException exception);
@@ -312,7 +314,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     }));
 
     /// <summary>Ends the task of a call with attachments. Its caller can dispose them then, so this waits while the transport takes them.</summary>
-    private void EndAfterHold(Action end)
+    protected void EndAfterHold(Action end)
     {
         if (!Message.Attachments!.TryDefer(end)) end();
     }
@@ -350,6 +352,12 @@ internal sealed class PendingVoidCall(IJsonRpcConnectionProvider provider, JsonR
 
     protected override void SetResult(ReadOnlySpan<byte> json)
     {
+        if (Message.Attachments is null) Complete();
+        else EndAfterHold(Complete);
+    }
+
+    private void Complete()
+    {
         using (CallerContext.Enter()) _source.SetResult();
     }
 
@@ -376,7 +384,13 @@ internal sealed class PendingCall<T>(IJsonRpcConnectionProvider provider, JsonRp
     {
         var result = JsonSerializer.Deserialize(json, type);
         if (result is null && !Method.HasNullableResult) throw new JsonException("The result is null.");
-        using (CallerContext.Enter()) _source.SetResult(result!);
+        if (Message.Attachments is null) Complete(result!);
+        else EndAfterHold(() => Complete(result!));
+    }
+
+    private void Complete(T result)
+    {
+        using (CallerContext.Enter()) _source.SetResult(result);
     }
 
     protected override void SetException(JsonRpcException exception)

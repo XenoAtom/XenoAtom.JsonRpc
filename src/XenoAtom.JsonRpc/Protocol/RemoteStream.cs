@@ -296,7 +296,9 @@ internal sealed class PendingValues<T>(IJsonRpcConnectionProvider provider, Json
             if (Method.IsStream && !answer.Token.IsEmpty) Connection!.AbortStream(answer.Token);
             throw;
         }
-        _source.SetResult(new StreamValues<T>(values, answer.Token.IsEmpty ? null : answer.Token.ToArray(), answer.IsFinished, received is null ? null : new ValueAttachments(received, ends!)));
+        var result = new StreamValues<T>(values, answer.Token.IsEmpty ? null : answer.Token.ToArray(), answer.IsFinished, received is null ? null : new ValueAttachments(received, ends!));
+        if (Message.Attachments is null) _source.SetResult(result);
+        else EndAfterHold(() => _source.SetResult(result));
     }
 
     protected override void SetException(JsonRpcException exception) => _source.SetException(exception);

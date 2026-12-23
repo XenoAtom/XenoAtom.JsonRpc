@@ -575,6 +575,91 @@ public sealed class AttachmentTests
     }
 
     [TestMethod]
+    [DataRow("result")]
+    [DataRow("unreadable")]
+    [DataRow("stream")]
+    public async Task AnsweredCallEndsWhenTheTransportHasTakenTheAttachments(string kind)
+    {
+        var taking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var (nextOne, nextTwo) = CreatePair();
+        JsonRpcConnection? nextServer = null;
+        if (kind != "unreadable")
+        {
+            var nextService = new FileService(_all) { Watch = _ => OneAsync([_all.Create("s")]) };
+            nextServer = new JsonRpcConnection(nextOne);
+            nextServer.Serve<IFiles>(nextService);
+            nextServer.Start();
+        }
+        await using var nextConnection = new JsonRpcConnection(nextTwo);
+        nextConnection.Start();
+
+        var (one, two) = CreatePair();
+        var firstConnection = new JsonRpcConnection(new SendTransport(one, (message, send) =>
+        {
+            taking.TrySetResult();
+            release.Wait(Expect.Limit);
+            // The caller must not have disposed the attachment while this transport still takes it.
+            foreach (var attachment in message.Attachments) ((Handle)attachment).Copy().Dispose();
+            return send();
+        }));
+        _ = TakeAllAsync(two);
+
+        var client = JsonRpcContract<IFiles>.Info.CreateClient(new Provider(() => firstConnection.Closed.IsCancellationRequested ? nextConnection : firstConnection));
+        using var file = _all.Create("a");
+        IAsyncEnumerator<Handle[]>? enumerator = null;
+        Task call = kind == "stream"
+            ? (enumerator = client.WatchAsync(file, default).GetAsyncEnumerator()).MoveNextAsync().AsTask()
+            : client.OpenAsync(file, default);
+        var starting = Task.Run(firstConnection.Start);
+        try
+        {
+            await taking.Task.WaitAsync(Expect.Limit);
+
+            // The first connection ends while its transport still takes the attachment; the idempotent call moves to the second one and gets answered there.
+            await two.DisposeAsync();
+            if (kind == "unreadable")
+            {
+                var received = (await nextOne.ReceiveAsync(int.MaxValue, default).AsTask().WaitAsync(Expect.Limit))!.Value;
+                foreach (var attachment in received.Attachments) attachment.Dispose();
+                await nextOne.SendAsync(new JsonRpcMessage("""{"jsonrpc":"2.0","id":1,"result":[7]}"""u8.ToArray()), default);
+            }
+
+            // Wait until the second connection has processed the answer.
+            await Task.Delay(50);
+            Assert.IsFalse(call.IsCompleted, "The call ended while the first transport still held its attachments.");
+        }
+        finally
+        {
+            release.Set();
+        }
+        await starting.WaitAsync(Expect.Limit);
+        if (kind == "unreadable")
+        {
+            await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, call);
+            await nextOne.DisposeAsync();
+        }
+        else if (kind == "stream")
+        {
+            Assert.IsTrue(await ((Task<bool>)call).WaitAsync(Expect.Limit));
+            foreach (var opened in enumerator!.Current) opened.Dispose();
+            await enumerator.DisposeAsync();
+        }
+        else
+        {
+            foreach (var opened in await ((Task<Handle[]>)call).WaitAsync(Expect.Limit)) opened.Dispose();
+        }
+        if (nextServer is not null) await nextServer.DisposeAsync();
+        await firstConnection.Completion.WaitAsync(Expect.Limit);
+
+        static async IAsyncEnumerable<Handle[]> OneAsync(Handle[] value)
+        {
+            yield return value;
+            await Task.CompletedTask;
+        }
+    }
+
+    [TestMethod]
     public async Task MemoryTransportDisposesItsCopies()
     {
         // A message that waits, one that is too large, and one to a side that has closed.
