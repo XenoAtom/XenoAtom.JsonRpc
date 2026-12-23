@@ -639,6 +639,49 @@ public sealed class ObjectTests
         Assert.AreEqual(attachments.Length, Volatile.Read(ref attachmentDisposals));
     }
 
+    /// <summary>The caller got the error, and the service must hear of it too, whatever ends the first connection meanwhile.</summary>
+    [TestMethod]
+    public async Task InvalidMessageOnAnObjectIsReportedWhenTheCallerThenClosesWithAReason()
+    {
+        IJsonRpcTransport? transport = null;
+        var pair = new RoomPair(open: attachment => transport = JsonRpcMemoryTransport.OpenObject(attachment));
+        var room = await pair.Client.OpenAsync("a", default).WaitAsync(Expect.Limit);
+        var transportOfRoom = transport!;
+        Assert.IsTrue(pair.Service.Rooms.TryPeek(out var instance));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        instance.Add = async (value, _) =>
+        {
+            started.TrySetResult();
+            await release.Task;
+            return value;
+        };
+        var call = room.AddAsync(1, default);
+        await started.Task.WaitAsync(Expect.Limit);
+
+        // The object has ended with the error, but its method still runs, so nothing is reported yet.
+        // The send can fail, because the service closes the transport while it reads this.
+        await transportOfRoom.SendAsync(new JsonRpcMessage("{"u8.ToArray()), default).AsTask().ContinueWith(static _ => { }, TaskScheduler.Default);
+        await Expect.ErrorAsync(JsonRpcErrorCodes.ParseError, call);
+        Assert.IsEmpty(pair.Failures);
+
+        // The connection ends its objects in the order in which they were opened, so the first one has the reason when the second one is disposed.
+        await pair.Client.OpenAsync("b", default).WaitAsync(Expect.Limit);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pair.Service.Disposing = disposed =>
+        {
+            if (disposed.Name == "b") ended.TrySetResult();
+            return default;
+        };
+        await pair.ClientConnection.CloseAsync(new JsonRpcException(7, "bye")).AsTask().WaitAsync(Expect.Limit);
+        await ended.Task.WaitAsync(Expect.Limit);
+
+        release.SetResult();
+        await Expect.ErrorAsync(7, pair.ServiceConnection.Completion);
+        pair.Service.AssertDisposedOnce(2);
+        Assert.IsTrue(pair.Failures.Single().Exception is JsonRpcException { Code: JsonRpcErrorCodes.ParseError });
+    }
+
     private sealed class Attachment(Action onDispose) : IDisposable
     {
         public void Dispose() => onDispose();

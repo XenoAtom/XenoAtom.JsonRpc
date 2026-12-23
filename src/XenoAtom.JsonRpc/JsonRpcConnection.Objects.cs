@@ -183,7 +183,7 @@ public sealed partial class JsonRpcConnection
     /// <summary>Tells the application of a message that is not allowed on the connection of an object, because it cannot see the <see cref="Completion"/>. That a caller is gone is no failure.</summary>
     private void ReportObjectFailure(JsonRpcException failure)
     {
-        if (_isForService && !_isReasonOfOtherSide && failure.Code != JsonRpcErrorCodes.Unavailable && failure != _creator!._failure) ReportFailure(null, failure);
+        if (_isForService && !_isFailureOfOtherSide && failure.Code != JsonRpcErrorCodes.Unavailable && failure != _creator!._failure) ReportFailure(null, failure);
     }
 
     /// <summary>Forgets the connection of an object that has ended completely.</summary>

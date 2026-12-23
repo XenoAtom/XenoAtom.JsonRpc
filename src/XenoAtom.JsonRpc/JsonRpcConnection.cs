@@ -52,6 +52,9 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     private JsonRpcException? _failure;
     private JsonRpcException? _endReason;
 
+    /// <summary>Whether the other side has sent <see cref="_failure"/>. It can also send its reason after a failure of this side, which does not change that.</summary>
+    private bool _isFailureOfOtherSide;
+
     /// <summary>Whether <see cref="_endReason"/> is an answer to the calls: the other side has sent it, or the function that opens the transport has thrown it.</summary>
     private bool _isReasonOfOtherSide;
 
@@ -368,6 +371,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
                 // A service that waits for Completion must not pass it on as an error of its own.
                 failure?.IsFromClient = true;
                 _failure = failure;
+                _isFailureOfOtherSide = isOtherSide && failure is not null;
             }
 
             // For the calls that are still open. When this side has closed first, these are only one-way calls.
