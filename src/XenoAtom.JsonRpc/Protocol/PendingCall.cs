@@ -125,7 +125,11 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
 
     internal void Fail(JsonRpcException exception)
     {
-        if (!TryEnd()) return;
+        if (TryEnd()) CompleteWith(exception);
+    }
+
+    private void CompleteWith(JsonRpcException exception)
+    {
         if (Message.Attachments is null) SetException(exception);
         else EndAfterHold(() => SetException(exception));
     }
@@ -150,9 +154,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
         catch (Exception exception)
         {
             JsonRpcAttachments.Received?.DisposeTaken();
-            var error = CreateUnreadableAnswer(exception);
-            if (Message.Attachments is null) SetException(error);
-            else EndAfterHold(() => SetException(error));
+            CompleteWith(CreateUnreadableAnswer(exception));
         }
         return true;
     }
@@ -385,8 +387,11 @@ internal sealed class PendingCall<T>(IJsonRpcConnectionProvider provider, JsonRp
         var result = JsonSerializer.Deserialize(json, type);
         if (result is null && !Method.HasNullableResult) throw new JsonException("The result is null.");
         if (Message.Attachments is null) Complete(result!);
-        else EndAfterHold(() => Complete(result!));
+        else CompleteAfterHold(result!);
     }
+
+    // The lambda needs an object for what it captures, which a call without attachments must not pay for.
+    private void CompleteAfterHold(T result) => EndAfterHold(() => Complete(result));
 
     private void Complete(T result)
     {

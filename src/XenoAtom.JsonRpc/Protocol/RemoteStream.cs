@@ -298,8 +298,11 @@ internal sealed class PendingValues<T>(IJsonRpcConnectionProvider provider, Json
         }
         var result = new StreamValues<T>(values, answer.Token.IsEmpty ? null : answer.Token.ToArray(), answer.IsFinished, received is null ? null : new ValueAttachments(received, ends!));
         if (Message.Attachments is null) _source.SetResult(result);
-        else EndAfterHold(() => _source.SetResult(result));
+        else CompleteAfterHold(result);
     }
+
+    // The lambda needs an object for what it captures, which a call without attachments must not pay for.
+    private void CompleteAfterHold(StreamValues<T> result) => EndAfterHold(() => _source.SetResult(result));
 
     protected override void SetException(JsonRpcException exception) => _source.SetException(exception);
 
