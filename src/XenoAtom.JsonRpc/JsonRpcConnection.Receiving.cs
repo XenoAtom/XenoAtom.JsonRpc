@@ -29,6 +29,9 @@ public sealed partial class JsonRpcConnection
     /// <summary>The groups that wait for answers. Most connections have none.</summary>
     private List<GroupAnswer>? _openGroups;
 
+    /// <summary>What the answers in these groups hold. Only for <see cref="GroupAnswer"/>, under the lock.</summary>
+    internal long BytesInGroups;
+
     /// <summary>Whether the read loop runs.</summary>
     private bool _isReading;
 
@@ -446,8 +449,9 @@ public sealed partial class JsonRpcConnection
     private bool AddToGroup(GroupAnswer group, in MessageBuffer answer, out MessageBuffer message)
     {
         // Those that wait leave before an answer that does not fit.
-        var isSender = group.TryTakeFull(answer, out message) && AddMessage(message);
-        group.Add(answer);
+        var waiting = answer.Fit();
+        var isSender = group.TryTakeFull(waiting, out message) && AddMessage(message);
+        group.Add(waiting);
         if (TryEndGroup(group, out var last) && AddMessage(last))
         {
             message = last;
@@ -455,6 +459,9 @@ public sealed partial class JsonRpcConnection
         }
         return isSender;
     }
+
+    /// <summary>Gets whether one more answer can wait in a group. Under the lock.</summary>
+    internal bool HasRoomFor(in MessageBuffer answer) => _heldBytes + BytesInGroups + answer.HeldBytes <= Options.MaxQueuedBytes;
 
     /// <summary>Ends the wait for one answer. Under the lock.</summary>
     /// <returns>Whether it was the last one, and there is a message to send.</returns>

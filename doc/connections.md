@@ -412,7 +412,7 @@ These are properties of `JsonRpcOptions`. The options cannot change after they a
 | :--- | ---: | :--- |
 | `Deadline` | 10 s | The call fails with `DeadlineExceeded` |
 | `MaxMessageBytes` | 64 KiB | A call or a result that is larger fails with `Exhausted`. A larger message from the other side ends the connection. |
-| `MaxQueuedBytes` | 1 MiB | For calls that wait to be sent: a new one fails with `Exhausted`. Each counts with the length of its message. For answers: no message is read until the other side has read so many of them that half is left. Each counts with all the memory that it holds, which is 168 bytes for a text of 40 bytes. When this takes longer than `Deadline`, the connection ends with `Exhausted`. |
+| `MaxQueuedBytes` | 1 MiB | For calls that wait to be sent: a new one fails with `Exhausted`. Each counts with the length of its message. For answers: no message is read until the other side has read so many of them that half is left. Each counts with all the memory that it holds, which is 168 bytes for a text of 40 bytes. When this takes longer than `Deadline`, the connection ends with `Exhausted`. Answers that wait for the slowest call of their [group](#groups) count too, but do not stop the reading: above the limit, they leave without it. |
 | `MaxCalls` | 256 | In each direction. Further calls fail with `Exhausted`. |
 | `MaxStreams` | 64 | How many streams the other side can have open. Further ones fail with `Exhausted`. |
 | `MaxObjects` | 64 | How many [objects](#objects) the services of a connection can have, with those that objects return. An object counts until its `DisposeAsync` has ended. Further calls fail with `Exhausted`. |

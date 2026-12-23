@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using System.Text.Json;
 using XenoAtom.JsonRpc.Tests.HandWritten;
 
 namespace XenoAtom.JsonRpc.Tests;
@@ -87,6 +88,40 @@ public sealed class WaitingMessageTests
         await two.ReceiveAsync(1024, default);
         await paused.WaitAsync(Expect.Limit);
         Assert.IsFalse(connection.Closed.IsCancellationRequested);
+    }
+
+    /// <summary>An answer waits in its group for the slowest call, and its own call does not count anymore. The other side can open many groups with a call that does not end.</summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "The other side reads")]
+    [DataRow(false, DisplayName = "The other side does not read")]
+    public async Task AnswersInOpenGroupsHoldNoMoreThanTheLimit(bool isReading)
+    {
+        const int Groups = 100, Calls = 63, Limit = 256 * 1024;
+        var slow = new TaskCompletionSource<int>();
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxQueuedBytes = Limit }, new HandWrittenService { Add = (left, _, _) => left < 0 ? new ValueTask<int>(slow.Task) : new ValueTask<int>(left) }, isReading);
+        await using var lifetime = connection;
+        var before = GC.GetTotalMemory(forceFullCollection: true);
+        for (var group = 0; group < Groups; group++)
+        {
+            // The slow call is the first one.
+            var first = group * (Calls + 1);
+            var sending = peer.SendAsync("[" + string.Join(',', Enumerable.Range(0, Calls + 1).Select(i => $$$"""{"jsonrpc":"2.0","id":{{{first + i}}},"method":"test.hand/add","params":[{{{(i == 0 ? -1 : i)}}},0]}""")) + "]");
+            if (!sending.IsCompleted) break;
+        }
+        var texts = peer.Received.Sum(static text => 2L * text.Length);
+        var bytes = GC.GetTotalMemory(forceFullCollection: true) - before - texts;
+        TestContext.WriteLine($"The answers in open groups hold {bytes / 1024} KiB");
+
+        // The groups can hold as much as the queue. A slow call takes about 1 KiB itself.
+        Assert.IsLessThan(3 * Limit, bytes);
+        if (isReading)
+        {
+            // Each call gets one answer.
+            slow.SetResult(0);
+            var ids = peer.Received.SelectMany(static text => JsonDocument.Parse(text).RootElement.EnumerateArray()).Select(static answer => answer.GetProperty("id").GetInt32()).Order().ToArray();
+            CollectionAssert.AreEqual(Enumerable.Range(0, Groups * (Calls + 1)).ToArray(), ids);
+        }
+        await peer.CloseAsync();
     }
 
     /// <summary>One-way calls do not count for <see cref="JsonRpcOptions.MaxCalls"/>, so only the bytes limit them. The memory for each one is not a part of this limit.</summary>

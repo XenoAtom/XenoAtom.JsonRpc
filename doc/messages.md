@@ -110,7 +110,7 @@ A group is an array of calls, a *batch* in JSON-RPC. The answers come together w
 <-- [{"jsonrpc":"2.0","id":1,"result":2},{"jsonrpc":"2.0","id":2,"result":{"id":1,"text":"Buy milk","priority":"High","due":null}}]
 ```
 
-Find an answer by its `id`, and not by its position. Answers that do not fit into one message come in several, and a message with one answer can come without the array.
+Find an answer by its `id`, and not by its position. Answers that do not fit into one message come in several, also when too many of them wait for slow calls, and a message with one answer can come without the array.
 
 ## Attachments
 

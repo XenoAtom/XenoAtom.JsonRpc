@@ -58,7 +58,7 @@ public sealed class JsonRpcOptions
     /// <summary>
     /// Gets how many bytes can wait to be sent. The default is 1 MiB. When more answers wait, no message is read until the other side has read so many of them that half is left. When more calls wait, a new call fails with <see cref="JsonRpcErrorCodes.Exhausted"/>.
     /// </summary>
-    /// <remarks>An answer counts with all the memory that it holds while it waits: 168 bytes for one with a text of 40 bytes. A call counts with the length of its message.</remarks>
+    /// <remarks>An answer counts with all the memory that it holds while it waits: 168 bytes for one with a text of 40 bytes. A call counts with the length of its message. Answers that wait for the slowest call of their group leave without it when they would exceed the limit.</remarks>
     public int MaxQueuedBytes { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1024); field = value; } } = 1024 * 1024;
 
     /// <summary>Gets how many calls can run at the same time in each direction. The default is 256. Further ones fail with <see cref="JsonRpcErrorCodes.Exhausted"/>. Waiting for the next value of a stream does not count. When as many cancelled calls for a stream have no answer yet, a client opens no further stream.</summary>
