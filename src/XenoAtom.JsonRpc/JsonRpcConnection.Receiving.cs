@@ -68,7 +68,11 @@ public sealed partial class JsonRpcConnection
 
                     if (!isJson) EndAfterParseError();
                     else if (envelope.IsGroup) ProcessGroup(message.Json.Span, attachments);
-                    else if (attachments is null && JsonRpcAttachments.Received is null && OpenGroup.OfThread is null) Process(message.Json.Span, envelope, method, 0, null);
+                    else if (attachments is null && JsonRpcAttachments.Received is null && OpenGroup.OfThread is null)
+                    {
+                        Process(message.Json.Span, envelope, method, 0, null);
+                        EndForgottenGroup(method);
+                    }
                     else ProcessIsolated(message.Json.Span, envelope, method, attachments, null);
                 }
                 finally
@@ -120,9 +124,16 @@ public sealed partial class JsonRpcConnection
         }
         finally
         {
+            EndForgottenGroup(method);
             OpenGroup.Set(previousGroup);
             JsonRpcAttachments.SetReceived(previousAttachments);
         }
+    }
+
+    /// <summary>Ends the group that the code of a service has left open, usually by an <c>await</c> or without a <c>using</c>. Otherwise its calls would never leave and never end.</summary>
+    private void EndForgottenGroup(ServedMethod? method)
+    {
+        if (OpenGroup.OfThread is { } group) ReportFailure(method?.Method, group.EndForgotten());
     }
 
     /// <summary>Gets whether a group is not only answers. These are read anywhere, because the context can wait for them.</summary>

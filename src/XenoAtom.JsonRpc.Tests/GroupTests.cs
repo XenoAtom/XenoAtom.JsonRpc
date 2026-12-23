@@ -539,6 +539,97 @@ public sealed class GroupTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task GroupThatAMethodLeavesOpenIsEnded(bool isIsolated, bool isAsync)
+    {
+        var other = Peer.Connect();
+        var client = other.Connection.GetClient<IHandWritten>();
+        var failures = new List<JsonRpcFailure>();
+        Task<int>? forgotten = null;
+        var (_, peer) = Peer.Connect(new JsonRpcOptions { OnFailure = failures.Add }, new HandWrittenService
+        {
+            Add = (left, _, _) =>
+            {
+                if (left == 0) return new ValueTask<int>(0);
+                return isAsync ? WaitAsync() : Forget();
+
+                ValueTask<int> Forget()
+                {
+                    JsonRpcGroup.Begin();
+                    forgotten = client.AddAsync(1, 2).AsTask();
+                    return new ValueTask<int>(7);
+                }
+
+                // The call that it waits for would only leave with the end of the group.
+                async ValueTask<int> WaitAsync()
+                {
+                    JsonRpcGroup.Begin();
+                    forgotten = client.AddAsync(1, 2).AsTask();
+                    try
+                    {
+                        return await forgotten;
+                    }
+                    catch (JsonRpcException)
+                    {
+                        return 7;
+                    }
+                }
+            },
+        });
+
+        // A call in a group is always isolated.
+        var call = """{"jsonrpc":"2.0","id":1,"method":"test.hand/add","params":[1,0]}""";
+        var answered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        peer.OnMessage = message => answered.TrySetResult(message);
+        await peer.SendAsync(isIsolated ? $"[{call}]" : call);
+        Assert.Contains("\"result\":7", await answered.Task.WaitAsync(Expect.Limit));
+        Assert.IsFalse((await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, forgotten!)).MayHaveRun);
+        Assert.IsEmpty(other.Peer.Received);
+        Assert.AreEqual("test.hand/add", failures.Single().Method?.Name);
+        Assert.IsInstanceOfType<InvalidOperationException>(failures.Single().Exception);
+
+        // The next method on the thread has nothing to do with it.
+        await peer.SendAsync(call.Replace("[1,0]", "[0,0]"));
+        Assert.HasCount(1, failures);
+    }
+
+    [TestMethod]
+    public async Task GroupThatAMethodLeavesOpenDoesNotTouchTheGroupOfTheCaller()
+    {
+        // With the memory transport the service runs on this thread, while the client cancels inside of its group.
+        var other = Peer.Connect();
+        var client = other.Connection.GetClient<IHandWritten>();
+        Task? forgotten = null;
+        var pair = new Pair(new HandWrittenService
+        {
+            SetTime = (_, cancellationToken) =>
+            {
+                cancellationToken.Register(() =>
+                {
+                    JsonRpcGroup.Begin();
+                    forgotten = client.AddAsync(1, 2).AsTask();
+                });
+                return new TaskCompletionSource().Task;
+            },
+        });
+        using var source = new CancellationTokenSource();
+        var call = pair.Client.SetTimeAsync(default, source.Token);
+        using (JsonRpcGroup.Begin())
+        {
+            source.Cancel();
+            Assert.IsNotNull(forgotten);
+            _ = client.SetTimeAsync(default, default);
+            Assert.IsEmpty(other.Peer.Received);
+        }
+        await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, forgotten);
+        Assert.HasCount(1, other.Peer.Received);
+        await Expect.CancelledAsync(call);
+    }
+
+    [TestMethod]
     public void SecondDisposeThrows()
     {
         var twice = Assert.ThrowsExactly<InvalidOperationException>(static () =>

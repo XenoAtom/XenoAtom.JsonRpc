@@ -16,6 +16,8 @@ internal sealed class OpenGroup
 
     private const string LostMessage = "The group belongs to another thread, or an await has lost it. There must be no await between its beginning and its end.";
 
+    private const string ForgottenMessage = "The group was still open when the code that has begun it returned or began to wait. Each group must be disposed, and there must be no await between its beginning and its end.";
+
     [ThreadStatic]
     private static OpenGroup? t_current;
 
@@ -118,29 +120,48 @@ internal sealed class OpenGroup
     /// <exception cref="InvalidOperationException">The group belongs to another thread, or it has ended.</exception>
     internal void End() => End(isLost: false);
 
+    /// <summary>Ends a group that the code of a service has left open on this thread, where nobody can send it any more. Its calls fail.</summary>
+    /// <returns>The mistake.</returns>
+    internal InvalidOperationException EndForgotten()
+    {
+        if (TryClose()) RefuseCalls(ForgottenMessage);
+        return new InvalidOperationException(ForgottenMessage);
+    }
+
     private void End(bool isLost)
     {
         var isOwner = t_current == this;
+        if (!TryClose()) throw new InvalidOperationException(isLost ? LostMessage : "The group was already disposed.");
+        if (!isOwner || isLost)
+        {
+            RefuseCalls(LostMessage);
+            throw new InvalidOperationException(LostMessage);
+        }
+
+        foreach (var part in _parts) part.Connection.AddGroup(part.Calls);
+    }
+
+    /// <summary>Takes no more calls, and gives the thread and this code back what they had before.</summary>
+    /// <returns><see langword="false"/> when the group was already closed.</returns>
+    private bool TryClose()
+    {
         bool wasClosed;
         lock (_gate)
         {
             wasClosed = _isClosed;
             Volatile.Write(ref _isClosed, true);
         }
-        if (isOwner) t_current = _previous;
+        if (t_current == this) t_current = _previous;
         if (s_flow.Value == this) s_flow.Value = _previousOfFlow;
-        if (wasClosed) throw new InvalidOperationException("The group was already disposed.");
+        return !wasClosed;
+    }
 
-        if (!isOwner || isLost)
+    private void RefuseCalls(string message)
+    {
+        foreach (var part in _parts)
         {
-            foreach (var part in _parts)
-            {
-                foreach (var call in part.Calls) call.Refuse(new JsonRpcException(JsonRpcErrorCodes.WrongState, LostMessage) { IsFromClient = true });
-            }
-            throw new InvalidOperationException(LostMessage);
+            foreach (var call in part.Calls) call.Refuse(new JsonRpcException(JsonRpcErrorCodes.WrongState, message) { IsFromClient = true });
         }
-
-        foreach (var part in _parts) part.Connection.AddGroup(part.Calls);
     }
 
     /// <summary>The calls for one connection.</summary>

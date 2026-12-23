@@ -13,6 +13,7 @@ namespace XenoAtom.JsonRpc;
 /// <para>A call that does not fit fails when it is made: see <see cref="JsonRpcOptions.MaxGroupCalls"/> and <see cref="JsonRpcOptions.MaxMessageBytes"/>. One that is cancelled before the end of the block is not sent.</para>
 /// <para>A stream that is enumerated in the block is opened with the group. Asking for its next values is never part of a group, because the other answers would wait for them.</para>
 /// <para>The calls leave with <see cref="Dispose"/>, so an <c>await</c> inside of the block would wait for ever. It does not compile, because a <see langword="ref"/> struct cannot be alive there. With runtime async, the compiler of SDK 11.0.101 misses this error: then <see cref="Dispose"/> throws, and the calls fail with <see cref="JsonRpcErrorCodes.WrongState"/>.</para>
+/// <para>A method of a service that returns or begins to wait while its group is open has the same mistake. The connection ends the group then: its calls fail with <see cref="JsonRpcErrorCodes.WrongState"/>, and <see cref="JsonRpcOptions.OnFailure"/> gets the mistake.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -46,7 +47,7 @@ public readonly ref struct JsonRpcGroup
     /// <returns>The group. Dispose it on the same thread.</returns>
     public static JsonRpcGroup Begin() => new(OpenGroup.Begin());
 
-    /// <summary>Gets whether this thread has an open group. An event loop can check it to find one that was never disposed.</summary>
+    /// <summary>Gets whether this thread has an open group. An event loop can check it after each of its own callbacks to find one that was never disposed.</summary>
     public static bool IsOpen => OpenGroup.OfThread is not null;
 
     /// <summary>
