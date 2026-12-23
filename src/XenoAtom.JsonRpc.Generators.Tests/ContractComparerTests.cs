@@ -170,6 +170,25 @@ public sealed class ContractComparerTests
         CollectionAssert.AreEqual(new[] { "compatible: the method 'test/new' is new" }, Compare(s_published.Value, Describe("Task OpenAsync", "Task<Request> NewAsync(Answer answer, CancellationToken cancellationToken); Task OpenAsync")));
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SharedMemberNullabilityIsBreakingInEitherDirection(bool answerFirst)
+    {
+        var source = answerFirst
+            ? Source.Replace("Task<Answer> GetAsync", "Task<Both> ReadAsync(CancellationToken cancellationToken); Task<Answer> GetAsync")
+            : Source.Replace("Task<Answer> GetAsync", "Task<Both> GetAsync");
+        var required = OpenRpcTests.Describe(source).Json;
+        var nullable = OpenRpcTests.Describe(source.Replace("Both(int Value", "Both(int? Value")).Json;
+
+        CollectionAssert.AreEqual(
+            new[] { "breaking: the member 'value' of 'Both' can be null and could not" },
+            Compare(required, nullable));
+        CollectionAssert.AreEqual(
+            new[] { "breaking: the member 'value' of 'Both' cannot be null and could" },
+            Compare(nullable, required));
+    }
+
     /// <summary>A newer version of this library can write more into a description.</summary>
     [TestMethod]
     public void UnknownContentIsNoChange()
