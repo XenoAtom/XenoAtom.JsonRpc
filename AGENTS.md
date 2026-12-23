@@ -40,9 +40,9 @@ All tests must pass and docs must be updated before submitting.
 - Exceptions: validate inputs early; throw specific exceptions (e.g., `ArgumentException`/`ArgumentNullException`) with meaningful messages.
 - Async: `Async` suffix; no `async void` (except event handlers); use `ConfigureAwait(false)` in library code; consider `ValueTask<T>` on hot paths.
 
-### Arrays instead of spans in a method with an `await`
+### No spans in a method with an `await`
 
-`net11.0` compiles with runtime async (`src/Directory.Build.targets`). The compiler of SDK 11.0.101 does not report a `Span<T>` that is used after an `await` ([roslyn#86469](https://github.com/dotnet/roslyn/issues/86469)): the program compiles, and the content of the span is lost. So a method that contains an `await` uses `byte[]` or another array where a span would be natural, and carries the internal attribute `[ArrayInsteadOfSpan]`. Methods without an `await` use spans as always. The build with `-p:JsonRpcRuntimeAsync=false`, and the one for `net10.0`, report a forgotten span as `CS4007`.
+`net11.0` compiles with runtime async (`src/Directory.Build.targets`). The compiler of SDK 11.0.101 does not report a `Span<T>` that is used after an `await` ([roslyn#86469](https://github.com/dotnet/roslyn/issues/86469)): the program compiles, and the content of the span is lost. So a method that contains an `await` takes a `ReadOnlyMemory<T>` or a `Memory<T>` where a span would be natural, and an array only when it needs the whole array, for example to give it back to a pool. Methods without an `await` use spans as always. The build with `-p:JsonRpcRuntimeAsync=false`, and the one for `net10.0`, report a forgotten span as `CS4007`.
 
 ## Generator
 
