@@ -163,7 +163,7 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
 
     /// <summary>Ends the call with an error because its answer has more attachments than it can take.</summary>
     internal void FailTooManyAttachments(int count)
-        => Fail(new JsonRpcException(JsonRpcErrorCodes.InternalError, $"The answer of {Name} has {count} attachments, but the client can take {(MaxAttachments == 0 ? "none" : $"only {MaxAttachments}")}.") { IsFromClient = true });
+        => Fail(new JsonRpcException(JsonRpcErrorCodes.InternalError, $"The answer of {Name} has {count} attachment{(count == 1 ? "" : "s")}, but the client can take {(MaxAttachments == 0 ? "none" : $"only {MaxAttachments}")}.") { IsFromClient = true });
 
     /// <summary>Ends a call whose deadline has passed.</summary>
     internal void Expire(bool wasSent)

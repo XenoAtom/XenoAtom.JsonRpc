@@ -311,6 +311,22 @@ public class DynamicClientTests
     }
 
     [TestMethod]
+    public async Task ObjectsAreRefusedAndDisposed()
+    {
+        var pair = new RoomPair();
+        var client = new JsonRpcDynamicClient(pair.ClientConnection);
+        var error = await Expect.ErrorAsync(JsonRpcErrorCodes.InternalError, client.CallAsync(new("test.rooms/open"), Parse("""{"name":"a"}"""), default));
+        Assert.AreEqual("The answer of test.rooms/open has 1 attachment, but the client can take none.", error.Message);
+        pair.Service.AssertDisposedOnce(1);
+
+        // A method that returns no object this time is no problem.
+        AssertJson("null", await client.CallAsync(new("test.rooms/find"), Parse("""["none"]"""), default));
+        await pair.ClientConnection.CloseAsync().AsTask().WaitAsync(Expect.Limit);
+        Assert.IsEmpty(pair.Failures);
+        Assert.IsEmpty(pair.Opened);
+    }
+
+    [TestMethod]
     public async Task AttachmentsOfAnswersAreRefusedAndDisposed()
     {
         var all = new Handles();

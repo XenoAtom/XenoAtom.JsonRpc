@@ -15,7 +15,7 @@ namespace XenoAtom.JsonRpc;
 /// <para>Which method of this class is right depends on the method that is called: <see cref="StreamAsync"/> for one with <c>x-stream</c> in its description, <see cref="SendOneWayAsync"/> for one with <c>x-one-way</c>, and <see cref="CallAsync"/> for all others.
 /// A stream that is opened with <see cref="CallAsync"/> gives its first answer as the result, and stays open on the other side until the connection ends.</para>
 /// <para>Parameters are an object with their names, an array with their positions, or <see langword="null"/>. They are copied, so their <see cref="JsonDocument"/> can be disposed when the method returns.</para>
-/// <para>Attachments are not possible. A call that needs one in its parameters fails with the error of the other side, and one whose answer has some fails with <see cref="JsonRpcErrorCodes.InternalError"/>. These are disposed.</para>
+/// <para>Attachments and objects with a connection of their own are not possible. A call that needs an attachment in its parameters fails with the error of the other side, and one whose answer has some, or is an object, fails with <see cref="JsonRpcErrorCodes.InternalError"/>. These are disposed.</para>
 /// </remarks>
 /// <example>
 /// <code>
