@@ -400,6 +400,64 @@ public sealed class ObjectTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ObjectsOfAGroupThatNobodyWaitsForAreDisposed(bool isCancelled)
+    {
+        var time = new ManualTime();
+        var late = new TaskCompletionSource<IRoom>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pair = new RoomPair(maxAttachments: 2, options: new JsonRpcOptions { TimeProvider = time, Deadline = TimeSpan.FromSeconds(1), MaxObjects = 2 });
+        pair.Service.Open = (name, _) => name == "late" ? late.Task : Task.FromResult<IRoom>(pair.Service.Create(name));
+        using var readySource = new CancellationTokenSource();
+        using var lateSource = new CancellationTokenSource();
+        Task<IRoom>[] calls;
+        using (JsonRpcGroup.Begin()) calls = [pair.Client.OpenAsync("ready", readySource.Token), pair.Client.OpenAsync("late", lateSource.Token)];
+        pair.Service.WaitForOpen(2);
+
+        // The first object exists, but its answer waits for the one of the other call.
+        Assert.IsFalse(calls[0].IsCompleted);
+        if (isCancelled)
+        {
+            // In this order: the end of the late call sends the answers of the group.
+            readySource.Cancel();
+            lateSource.Cancel();
+        }
+        else
+        {
+            time.Advance(TimeSpan.FromSeconds(1.1));
+        }
+
+        foreach (var call in calls)
+        {
+            if (isCancelled) await Expect.CancelledAsync(call);
+            else Assert.IsTrue((await Expect.ErrorAsync(JsonRpcErrorCodes.DeadlineExceeded, call)).MayHaveRun);
+        }
+        pair.Service.AssertDisposedOnce(1);
+        late.SetResult(pair.Service.Create("late"));
+        pair.Service.AssertDisposedOnce(2);
+        Assert.IsEmpty(pair.Opened);
+
+        // Their places are free again, shortly after they are disposed.
+        var rooms = new List<IRoom>();
+        var end = Environment.TickCount64 + (long)Expect.Limit.TotalMilliseconds;
+        while (rooms.Count < 2)
+        {
+            try
+            {
+                rooms.Add(await pair.Client.OpenAsync("next", default).WaitAsync(Expect.Limit));
+            }
+            catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Exhausted && Environment.TickCount64 < end)
+            {
+                await Task.Yield();
+            }
+        }
+        await pair.ClientConnection.CloseAsync().AsTask().WaitAsync(Expect.Limit);
+        await pair.ServiceConnection.Completion.WaitAsync(Expect.Limit);
+        pair.Service.AssertDisposedOnce(4);
+        Assert.IsEmpty(pair.Failures);
+    }
+
+    [TestMethod]
     public async Task GroupOfObjects()
     {
         // Each message has place for one attachment.
