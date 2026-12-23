@@ -24,6 +24,18 @@ internal sealed class MessageWriter : IBufferWriter<byte>
     /// <summary>The most bytes that <see cref="WriteGroup"/> adds to a message with attachments.</summary>
     internal const int MaxAttachmentsMember = 25;
 
+    /// <summary>Gets the bytes of the attachment count added to a part of a group.</summary>
+    internal static int GetAttachmentsMemberLength(int count)
+    {
+        var length = 16; // ,"attachments": and at least one digit
+        while (count >= 10)
+        {
+            count /= 10;
+            length++;
+        }
+        return length;
+    }
+
     [ThreadStatic]
     private static MessageWriter? t_cached;
 
