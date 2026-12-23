@@ -451,13 +451,21 @@ public sealed partial class JsonRpcConnection
         // The last one leaves at once.
         var added = group.OpenCount == 1 ? answer : answer.Fit();
 
-        // Those that wait leave before an answer that does not fit into their message, and all of them when the groups and the queue hold too much together.
+        // Those that wait leave before an answer that does not fit into their message.
         var isSender = group.TryTakeFull(added, out message) && AddMessage(message);
         group.Add(added);
-        var isTooMuch = _heldBytes + BytesInGroups > Options.MaxQueuedBytes;
-        if ((TryEndGroup(group, out var last) || (isTooMuch && group.TryTake(out last))) && AddMessage(last))
+        if (TryEndGroup(group, out var last) && AddMessage(last))
         {
             message = last;
+            isSender = true;
+        }
+
+        // Those of all groups leave when they hold too much together with the queue, where they can stop the reading.
+        if (_openGroups is null || _heldBytes + BytesInGroups <= Options.MaxQueuedBytes) return isSender;
+        foreach (var open in _openGroups)
+        {
+            if (!open.TryTake(out var waiting) || !AddMessage(waiting)) continue;
+            message = waiting;
             isSender = true;
         }
         return isSender;

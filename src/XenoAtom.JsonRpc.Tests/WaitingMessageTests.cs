@@ -112,7 +112,7 @@ public sealed class WaitingMessageTests
         var bytes = GC.GetTotalMemory(forceFullCollection: true) - before - texts;
         TestContext.WriteLine($"The answers in open groups hold {bytes / 1024} KiB");
 
-        // The groups can hold as much as the queue. A slow call takes about 1 KiB itself.
+        // With the slow calls, which take about 1 KiB each.
         Assert.IsLessThan(3 * Limit, bytes);
         if (isReading)
         {
@@ -125,25 +125,37 @@ public sealed class WaitingMessageTests
         await peer.CloseAsync();
     }
 
-    /// <summary>An answer can be the first one of its group. It does not wait either when the others hold all that they can.</summary>
+    /// <summary>Each group has only one answer that waits, and its array has 64 KiB. So three groups can wait, and with the fourth one the answers of all of them leave.</summary>
     [TestMethod]
-    public async Task FirstAnswerOfAnOpenGroupLeavesWhenNoMoreCanWait()
+    [DataRow(true, DisplayName = "The other side reads")]
+    [DataRow(false, DisplayName = "The other side does not read")]
+    public async Task AnswersOfAllOpenGroupsLeaveAtTheLimit(bool isReading)
     {
-        // The array of one of these answers has 64 KiB, so three can wait.
-        const int Groups = 10, Waiting = 3;
+        const int Groups = 10;
         var slow = new TaskCompletionSource<int>();
-        var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxQueuedBytes = 256 * 1024 }, new object[] { new HandWrittenService { Add = (_, _, _) => new ValueTask<int>(slow.Task) }, new LargeService() });
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxQueuedBytes = 256 * 1024 }, new object[] { new HandWrittenService { Add = (_, _, _) => new ValueTask<int>(slow.Task) }, new LargeService() }, isReading);
         await using var lifetime = connection;
+        var sending = new List<Task>();
         for (var group = 0; group < Groups; group++)
         {
-            await peer.SendAsync($$"""[{"jsonrpc":"2.0","id":{{2 * group}},"method":"test.hand/add","params":[1,2]},{"jsonrpc":"2.0","id":{{2 * group + 1}},"method":"test.large/get","params":[40000]}]""");
+            sending.Add(peer.SendAsync($$"""[{"jsonrpc":"2.0","id":{{2 * group}},"method":"test.hand/add","params":[1,2]},{"jsonrpc":"2.0","id":{{2 * group + 1}},"method":"test.large/get","params":[40000]}]"""));
         }
-        Assert.AreEqual(Groups - Waiting, GetAnswerCount(peer));
 
-        // The others leave with the last one of their group.
+        if (isReading)
+        {
+            // Those of the last two groups wait.
+            Assert.AreEqual(8, GetAnswerCount(peer));
+        }
+        else
+        {
+            // One is with the transport, and the next four are in the queue. So the connection has read the fifth group, and not the sixth.
+            Assert.AreEqual(4, sending.Count(static task => task.IsCompleted));
+            peer.Read();
+        }
+
         slow.SetResult(0);
+        await Task.WhenAll(sending).WaitAsync(Expect.Limit);
         Assert.IsTrue(SpinWait.SpinUntil(() => GetAnswerCount(peer) == 2 * Groups, Expect.Limit));
-        Assert.HasCount(Groups - Waiting + Groups, peer.Received);
         await peer.CloseAsync();
     }
 
