@@ -87,6 +87,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     public JsonRpcConnection(IJsonRpcTransport transport, JsonRpcOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(transport);
+        _root = this;
         _transport = transport;
         _maxAttachments = transport.MaxAttachments;
         _transportToken = _transportSource.Token;
@@ -133,7 +134,7 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     public CancellationToken Closed => _closedSource.Token;
 
     /// <summary>
-    /// Gets a task that ends when the connection has ended, none of its service methods runs anymore and their streams are disposed.
+    /// Gets a task that ends when the connection has ended, none of its service methods runs anymore, and their streams and objects are disposed.
     /// It fails with a <see cref="JsonRpcException"/> when there is a reason: the one that the other side sent, a message that is not allowed, or an exception of the transport or of the function that opens it.
     /// </summary>
     public Task Completion => _completion.Task;
@@ -211,11 +212,17 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
     /// <exception cref="InvalidOperationException">The connection has already started or ended.</exception>
     public void Start()
     {
+        if (!TryBegin()) throw new InvalidOperationException(_isStarted ? "The connection has already started." : "The connection has already ended.");
+    }
+
+    /// <summary>Starts the connection.</summary>
+    /// <returns><see langword="false"/> when it has already started or ended.</returns>
+    private bool TryBegin()
+    {
         bool isSender;
         lock (_gate)
         {
-            if (_isStarted) throw new InvalidOperationException("The connection has already started.");
-            if (_isClosing) throw new InvalidOperationException("The connection has already ended.");
+            if (_isStarted || _isClosing) return false;
             _isStarted = true;
             _isReading = !_isConnecting;
 
@@ -227,10 +234,11 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         if (_connect is not null)
         {
             _ = ConnectAsync(_connect);
-            return;
+            return true;
         }
         _ = ReadAsync();
         if (isSender) SendQueue();
+        return true;
     }
 
     /// <summary>Opens the transport, and then starts to read and sends the calls that wait.</summary>
@@ -276,17 +284,18 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         foreach (var call in refused ?? []) call.Refuse(AddResult.TooManyAttachments);
         _ = ReadAsync();
         SendQueue();
+    }
 
-        static async Task DisposeUnusedAsync(IJsonRpcTransport transport)
+    /// <summary>Disposes a transport that no connection uses.</summary>
+    private static async Task DisposeUnusedAsync(IJsonRpcTransport transport)
+    {
+        try
         {
-            try
-            {
-                await transport.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                // Nobody waits for it anymore.
-            }
+            await transport.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Nobody waits for it anymore.
         }
     }
 
@@ -542,14 +551,25 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         CompleteWhenDone();
     }
 
-    /// <summary>Ends <see cref="Completion"/> when the transport is closed, no method of a service runs and all its streams are disposed.</summary>
+    /// <summary>Ends <see cref="Completion"/> when the transport is closed, no method of a service runs and all its streams and objects are disposed. When this connection exists for an object, that is disposed first.</summary>
     private void CompleteWhenDone()
     {
         JsonRpcException? failure;
+        IAsyncDisposable? instance;
         lock (_gate)
         {
             if (!_isTransportClosed || IsServing) return;
             failure = _failure;
+            instance = _instance;
+            _instance = null;
+            _isDisposingInstance = instance is not null;
+        }
+
+        if (instance is not null)
+        {
+            // This can be any thread, for example the one that closes the connection.
+            RunOnContext(static state => _ = state.Connection.DisposeInstanceAndCompleteAsync(state.Instance), (Connection: this, Instance: instance));
+            return;
         }
 
         if (failure is null)
@@ -560,7 +580,32 @@ public sealed partial class JsonRpcConnection : IJsonRpcConnectionProvider, IAsy
         {
             // Not everybody looks at it, and this is no error of the program.
             _ = _completion.Task.Exception;
+            ReportObjectFailure(failure);
         }
+        _creator?.ForgetObject(this);
+    }
+
+    /// <summary>Runs code of a service on <see cref="JsonRpcOptions.Context"/>, from any thread.</summary>
+    internal void RunOnContext<T>(Action<T> action, T state)
+    {
+        var context = Options.Context;
+        if (context is not null && SynchronizationContext.Current != context)
+        {
+            try
+            {
+                context.Post(static state =>
+                {
+                    var (action, value) = ((Action<T>, T))state!;
+                    action(value);
+                }, (action, state));
+                return;
+            }
+            catch (Exception)
+            {
+                // The context is dead.
+            }
+        }
+        action(state);
     }
 
     private static JsonRpcException CreateTransportFailure(Exception exception)

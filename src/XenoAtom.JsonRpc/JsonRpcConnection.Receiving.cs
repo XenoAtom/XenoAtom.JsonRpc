@@ -42,6 +42,7 @@ public sealed partial class JsonRpcConnection
         IdInUse,
         TooManyCalls,
         TooManyStreams,
+        TooManyObjects,
     }
 
     /// <summary>Reads the messages until the transport ends. When the connection closes, it goes on without starting calls, because the other side may wait for it.</summary>
@@ -108,7 +109,8 @@ public sealed partial class JsonRpcConnection
     {
         if (!envelope.IsValidCall || envelope.IsTooDeep) return null;
         var name = GetMethodName(json, envelope);
-        return _methodsByUtf8.TryGetValue(name, out var method) ? method : EnumeratorMethods.Find(name);
+        if (!_methodsByUtf8.TryGetValue(name, out var method)) return EnumeratorMethods.Find(name);
+        return method.Method.ReturnsObject && !CanServeObjects ? null : method;
     }
 
     private static ReadOnlySpan<byte> GetMethodName(ReadOnlySpan<byte> json, in Envelope envelope)
@@ -293,8 +295,13 @@ public sealed partial class JsonRpcConnection
             case StartResult.IdInUse:
                 PostError(null, new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, "The id is in use"), group, isExpected: false);
                 return;
-            case StartResult.TooManyCalls or StartResult.TooManyStreams:
-                var exception = new JsonRpcException(JsonRpcErrorCodes.Exhausted, result == StartResult.TooManyStreams ? "Too many streams" : "Too many calls");
+            case StartResult.TooManyCalls or StartResult.TooManyStreams or StartResult.TooManyObjects:
+                var exception = new JsonRpcException(JsonRpcErrorCodes.Exhausted, result switch
+                {
+                    StartResult.TooManyStreams => "Too many streams",
+                    StartResult.TooManyObjects => "Too many objects",
+                    _ => "Too many calls",
+                });
                 if (call.HasId) PostError(call.Id, exception, group, isExpected: false);
                 else ReportFailure(method, exception);
                 return;
@@ -379,6 +386,7 @@ public sealed partial class JsonRpcConnection
             {
                 if (_serviceCallCount - _streamReadCount >= Options.MaxCalls) return StartResult.TooManyCalls;
                 if (call.Method.IsStream && !TryAddStream()) return StartResult.TooManyStreams;
+                if (call.Method.ReturnsObject && !TryTakeObjectPlace()) return StartResult.TooManyObjects;
             }
 
             _serviceCallCount++;
@@ -473,6 +481,10 @@ public sealed partial class JsonRpcConnection
             {
                 _openStreamCount--;
                 _streamCount--;
+            }
+            else if (call.Method.ReturnsObject && !call.HasObject)
+            {
+                FreeObjectPlace();
             }
             if (call.HasId) _serviceCalls.Remove(call.Id);
             if (call.Previous is null) _firstServiceCall = call.Next;

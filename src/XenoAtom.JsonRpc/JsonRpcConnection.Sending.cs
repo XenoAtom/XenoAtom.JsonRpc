@@ -498,6 +498,9 @@ public sealed partial class JsonRpcConnection
     /// <param name="areOneWayKept">Whether answers and one-way calls are still sent.</param>
     private void EndCalls(bool areOneWayKept)
     {
+        // This is only called when it is known why the connection ends.
+        EndObjects();
+
         List<(PendingCall Call, bool HasNotRun)>? calls = null;
         List<MessageBuffer>? answers = null;
         JsonRpcException? reason;

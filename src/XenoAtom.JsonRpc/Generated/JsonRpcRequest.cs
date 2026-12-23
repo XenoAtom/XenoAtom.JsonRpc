@@ -68,6 +68,27 @@ public readonly ref struct JsonRpcRequest
     }
 
     /// <summary>
+    /// Sends a call that returns an object, or adds it to the open group.
+    /// </summary>
+    /// <typeparam name="T">The interface of the object.</typeparam>
+    /// <param name="type">The methods of the object.</param>
+    /// <returns>The task of the call. Its result is a client with a connection of its own, or <see langword="null"/> when the method has <see cref="JsonRpcMethodFlags.NullableResult"/>.</returns>
+    public Task<T> SendObjectAsync<T>(JsonRpcContractInfo<T> type) where T : class, IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        var message = _writer.EndCall(_method);
+        if (_cancellationToken.IsCancellationRequested)
+        {
+            message.Release();
+            return Task.FromCanceled<T>(_cancellationToken);
+        }
+
+        var call = new PendingObjectCall<T>(_provider, _method, message, type, _cancellationToken);
+        call.Start();
+        return call.Task;
+    }
+
+    /// <summary>
     /// Keeps the call for a stream. Each enumeration sends it once, when its first value is asked for.
     /// </summary>
     /// <typeparam name="T">The type of a value.</typeparam>

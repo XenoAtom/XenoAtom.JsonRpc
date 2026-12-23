@@ -141,6 +141,18 @@ internal sealed class MessageWriter : IBufferWriter<byte>
         return writer.Detach();
     }
 
+    /// <summary>Writes the answer of a call that returns an object. What the attachment is does not matter to the JSON.</summary>
+    /// <param name="id">The id of the call.</param>
+    /// <param name="attachments">The only one is the other end of the connection of the object.</param>
+    internal static MessageBuffer WriteObject(in RequestId id, MessageAttachments attachments)
+    {
+        var writer = Rent();
+        writer._attachments = attachments;
+        writer.AppendAnswerHead(id);
+        writer.Append(",\"result\":{\"$object\":0}}"u8);
+        return writer.Detach();
+    }
+
     /// <summary>Writes the answer of a call without a result.</summary>
     internal static MessageBuffer WriteResult(in RequestId id)
     {

@@ -69,6 +69,27 @@ public sealed class JsonRpcOptions
     /// <remarks>A stream that the other side has stopped does not count, so it can open another one at once. The code of the service can take longer to end: as many streams again can be in this state. When more of them are stopped before the first ones have ended, a new one fails too.</remarks>
     public int MaxStreams { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
 
+    /// <summary>
+    /// Gets the method that makes the connection of an object that a service returns, see <see cref="JsonRpcObjectAttribute"/>: the transport of this side, and the attachment that becomes the other end, for example the second descriptor of a pair of sockets.
+    /// </summary>
+    /// <remarks>
+    /// <para>The library sends the attachment with the answer and disposes it as any other one. When nobody opens it, this must end the transport of this side. The method runs on <see cref="Context"/> when there is one.</para>
+    /// <para>Without this method, and on a transport without attachments, a method that returns an object is not there: a call fails with <see cref="JsonRpcErrorCodes.MethodNotFound"/> before the service is asked.</para>
+    /// </remarks>
+    public Func<(IJsonRpcTransport Own, IDisposable ForPeer)>? CreateObjectPair { get; init; }
+
+    /// <summary>
+    /// Gets the method that makes a transport of the attachment that arrives with an object. The transport then owns the attachment. When the method throws, the library disposes the attachment, and the call fails.
+    /// </summary>
+    /// <remarks>Without this method, a call that returns an object fails with <see cref="JsonRpcErrorCodes.WrongState"/> before it is sent.</remarks>
+    public Func<IDisposable, IJsonRpcTransport>? OpenObject { get; init; }
+
+    /// <summary>
+    /// Gets how many objects the services of a connection can have at the same time. The default is 64. A further call that returns one fails with <see cref="JsonRpcErrorCodes.Exhausted"/>.
+    /// </summary>
+    /// <remarks>An object counts until its <see cref="IAsyncDisposable.DisposeAsync"/> has ended, so shortly after its caller has disposed the client it can still count. Those that objects return count too, for the first connection.</remarks>
+    public int MaxObjects { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
+
     /// <summary>Gets how many calls a <see cref="JsonRpcGroup"/> can have for one connection. The default is 64. The call that does not fit fails when it is made. More calls from the other side fail with <see cref="JsonRpcErrorCodes.Exhausted"/>.</summary>
     public int MaxGroupCalls { get; init { ArgumentOutOfRangeException.ThrowIfLessThan(value, 1); field = value; } } = 64;
 

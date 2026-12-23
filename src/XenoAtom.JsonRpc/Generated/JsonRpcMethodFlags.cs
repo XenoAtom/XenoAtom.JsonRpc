@@ -24,4 +24,7 @@ public enum JsonRpcMethodFlags
 
     /// <summary>The result, or a value of the stream, can be <see langword="null"/>. Without this flag, an answer with <c>null</c> is an error for the client.</summary>
     NullableResult = 8,
+
+    /// <summary>The method returns an object with a connection of its own. See <see cref="JsonRpcObjectAttribute"/>.</summary>
+    Object = 16,
 }

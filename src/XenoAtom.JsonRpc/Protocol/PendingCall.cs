@@ -249,7 +249,9 @@ internal abstract class PendingCall(IJsonRpcConnectionProvider provider, JsonRpc
     {
         try
         {
-            return provider.GetConnection() ?? throw new InvalidOperationException("The provider returned no connection.");
+            var connection = provider.GetConnection() ?? throw new InvalidOperationException("The provider returned no connection.");
+            if (Method.ReturnsObject && connection.Options.OpenObject is null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{Name} returns an object, which needs {nameof(JsonRpcOptions)}.{nameof(JsonRpcOptions.OpenObject)}.");
+            return connection;
         }
         catch (JsonRpcException exception) when (!_mayHaveRun)
         {

@@ -25,6 +25,9 @@ public sealed class JsonRpcCall
     private bool _areParametersRead;
     private bool _hasReturned;
 
+    /// <summary>Whether the call has returned an object, whose connection exists.</summary>
+    internal bool HasObject;
+
     internal JsonRpcCall(JsonRpcConnection connection, JsonRpcMethodInfo method, bool hasId, in RequestId id, GroupAnswer? group)
     {
         _connection = connection;
@@ -172,6 +175,27 @@ public sealed class JsonRpcCall
         var stream = new ServedStream<T>(_connection, Method, (CancellationTokenSource)_running!, enumerator, type);
         Stream = stream;
         stream.Start(this);
+    }
+
+    /// <summary>Answers with an object, which gets a connection of its own.</summary>
+    /// <typeparam name="T">The interface of the object.</typeparam>
+    /// <param name="task">The task of the service. Its result can be <see langword="null"/> when the method has <see cref="JsonRpcMethodFlags.NullableResult"/>.</param>
+    /// <param name="type">The methods of the object.</param>
+    public void ReturnObject<T>(Task<T> task, JsonRpcContractInfo<T> type) where T : class, IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        ReturnObject(new ValueTask<T>(task), type);
+    }
+
+    /// <summary>Answers with an object, which gets a connection of its own.</summary>
+    /// <typeparam name="T">The interface of the object.</typeparam>
+    /// <param name="task">The task of the service. Its result can be <see langword="null"/> when the method has <see cref="JsonRpcMethodFlags.NullableResult"/>.</param>
+    /// <param name="type">The methods of the object.</param>
+    public void ReturnObject<T>(ValueTask<T> task, JsonRpcContractInfo<T> type) where T : class, IAsyncDisposable
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        _hasReturned = true;
+        _ = WaitForObjectAsync(task, type);
     }
 
     /// <summary>Answers <c>$/enumerator/next</c>.</summary>
@@ -370,6 +394,46 @@ public sealed class JsonRpcCall
             return;
         }
         Complete(result, type);
+    }
+
+    private async Task WaitForObjectAsync<T>(ValueTask<T> task, JsonRpcContractInfo<T> type) where T : class, IAsyncDisposable
+    {
+        T? instance = null;
+        JsonRpcConnection? connection = null;
+        IDisposable? forPeer = null;
+        Exception? failure = null;
+        try
+        {
+            instance = await task.ConfigureAwait(_connection.IsOnContext);
+            if (instance is null)
+            {
+                if (!Method.HasNullableResult) throw new InvalidOperationException($"The service returned null for {Method.Name}, whose result cannot be null.");
+            }
+            else if (HasId && !Volatile.Read(ref _isAnswered) && !_connection.HasEnded)
+            {
+                connection = _connection.ServeObject(type, instance, out forPeer);
+            }
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        if (connection is not null)
+        {
+            HasObject = true;
+            var attachments = new MessageAttachments(_connection);
+            attachments.Add(forPeer!);
+
+            // When the call was cancelled at this moment, nobody opens the other end. The connection disposes the object in each case.
+            if (!TryComplete(MessageWriter.WriteObject(_id, attachments))) _ = connection.CloseAsync();
+            return;
+        }
+
+        // Nobody gets the object. The call ends after it, so that the connection waits for both.
+        if (instance is not null) await _connection.DisposeInstanceAsync(instance).ConfigureAwait(_connection.IsOnContext);
+        if (failure is not null) Fail(failure);
+        else Complete();
     }
 
     /// <summary>Claims the right to answer, so that the caller gets exactly one answer.</summary>

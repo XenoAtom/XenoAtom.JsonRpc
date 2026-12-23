@@ -85,20 +85,7 @@ internal abstract class ServedStream(JsonRpcConnection connection, JsonRpcMethod
         if (!isOwner) return;
 
         // This can be any thread, for example the one that closes the connection.
-        var context = Connection.Options.Context;
-        if (context is not null && SynchronizationContext.Current != context)
-        {
-            try
-            {
-                context.Post(static state => _ = ((ServedStream)state!).EndAsync(null, null, null), this);
-                return;
-            }
-            catch (Exception)
-            {
-                // The context is dead.
-            }
-        }
-        _ = EndAsync(null, null, null);
+        Connection.RunOnContext(static stream => _ = stream.EndAsync(null, null, null), this);
     }
 
     /// <summary>Gets whether there is a value that was not sent, because it did not fit into the last answer.</summary>

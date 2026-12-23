@@ -70,6 +70,9 @@ public sealed class JsonRpcMethodInfo
     /// <summary>Gets whether the method returns an <see cref="IAsyncEnumerable{T}"/>.</summary>
     public bool IsStream => (Flags & JsonRpcMethodFlags.Stream) != 0;
 
+    /// <summary>Gets whether the method returns an object with a connection of its own. See <see cref="JsonRpcObjectAttribute"/>.</summary>
+    public bool ReturnsObject => (Flags & JsonRpcMethodFlags.Object) != 0;
+
     /// <summary>For generated code: gets the parameters that a call can leave out, the first one in the lowest bit.</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public uint OptionalParameters { get; init; }

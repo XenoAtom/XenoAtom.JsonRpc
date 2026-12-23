@@ -46,6 +46,30 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         return Create(maxAttachments, copyAttachment);
     }
 
+    /// <summary>
+    /// Makes the connection of an object, for <see cref="JsonRpcOptions.CreateObjectPair"/>. The other side opens it with <see cref="OpenObject"/>.
+    /// </summary>
+    /// <param name="maxAttachments">How many attachments one message of the object can carry. An object that returns further objects needs at least 1.</param>
+    /// <param name="copyAttachment">Makes the copy of an attachment, see <see cref="CreatePair(int, Func{IDisposable, IDisposable})"/>. It never gets the end of an object, which a memory transport carries by itself.</param>
+    /// <returns>The transport of this side, and the end for the other side.</returns>
+    public static (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair(int maxAttachments, Func<IDisposable, IDisposable> copyAttachment)
+    {
+        var (one, two) = CreatePair(maxAttachments, copyAttachment);
+        return (one, new ObjectEnd(two));
+    }
+
+    /// <summary>
+    /// Opens the other end of the connection of an object, for <see cref="JsonRpcOptions.OpenObject"/>.
+    /// </summary>
+    /// <param name="attachment">What <see cref="CreateObjectPair"/> has returned on the other side.</param>
+    /// <returns>The transport.</returns>
+    /// <exception cref="ArgumentException">It is something else, or it was already opened or disposed.</exception>
+    public static IJsonRpcTransport OpenObject(IDisposable attachment)
+    {
+        ArgumentNullException.ThrowIfNull(attachment);
+        return (attachment as ObjectEnd)?.Take() ?? throw new ArgumentException($"This is no end of {nameof(CreateObjectPair)} that is still open.", nameof(attachment));
+    }
+
     /// <inheritdoc />
     public int MaxAttachments { get; }
 
@@ -85,7 +109,8 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         {
             try
             {
-                copies[i] = _copyAttachment!(attachments[i]) ?? throw new InvalidOperationException("The copy is null.");
+                // The end of an object has only one owner, so it moves.
+                copies[i] = (attachments[i] is ObjectEnd end ? new ObjectEnd(end.Take() ?? throw new ObjectDisposedException(nameof(ObjectEnd))) : _copyAttachment!(attachments[i])) ?? throw new InvalidOperationException("The copy is null.");
             }
             catch (Exception exception)
             {
@@ -101,6 +126,17 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
     private static void DisposeCopies(ReadOnlySpan<IDisposable> copies)
     {
         foreach (var copy in copies) copy.Dispose();
+    }
+
+    /// <summary>The other end of the connection of an object, until somebody opens it. Disposing it before ends the connection.</summary>
+    private sealed class ObjectEnd(IJsonRpcTransport transport) : IDisposable
+    {
+        private IJsonRpcTransport? _transport = transport;
+
+        internal IJsonRpcTransport? Take() => Interlocked.Exchange(ref _transport, null);
+
+        // This never waits.
+        public void Dispose() => _ = Take()?.DisposeAsync();
     }
 
     /// <summary>

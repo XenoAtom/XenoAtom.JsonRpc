@@ -5,7 +5,7 @@
 namespace XenoAtom.JsonRpc.Generated;
 
 /// <summary>
-/// For generated code: the base class of the client of a contract.
+/// For generated code: the base class of the client of a contract or an object.
 /// </summary>
 public abstract class JsonRpcClient
 {
@@ -32,4 +32,11 @@ public abstract class JsonRpcClient
         ArgumentNullException.ThrowIfNull(method);
         return new JsonRpcRequest(Provider, method, cancellationToken);
     }
+
+    /// <summary>
+    /// Ends the object of this client: closes the connection that exists only for it.
+    /// </summary>
+    /// <returns>The task of <see cref="JsonRpcConnection.CloseAsync"/>.</returns>
+    /// <exception cref="InvalidOperationException">The client is not the one of an object.</exception>
+    protected ValueTask CloseAsync() => (Provider as JsonRpcConnection ?? throw new InvalidOperationException("The client has no connection of its own.")).CloseAsync();
 }
