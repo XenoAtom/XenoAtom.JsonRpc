@@ -242,7 +242,17 @@ internal sealed class ContractComparer
             if (oldName != newName) Add(oldKind == Attachment, $"the type '{oldName}' is '{newName}' now");
             if (oldKind == Object) CompareMembers(newName, oldType, newType, isAnswer);
             else if (oldKind == DerivedTypes) CompareDerivedTypes(newName, oldType, newType, isAnswer);
-            else if (oldKind != Attachment) CompareValues(newName, GetNames(oldType, oldKind == Enum ? "enum" : "x-flags"), GetNames(newType, oldKind == Enum ? "enum" : "x-flags"), "value", isAnswer);
+            else if (oldKind != Attachment)
+            {
+                CompareValues(newName, GetNames(oldType, oldKind == Enum ? "enum" : "x-flags"), GetNames(newType, oldKind == Enum ? "enum" : "x-flags"), "value", isAnswer);
+                if (oldKind == Flags)
+                {
+                    // Without a named zero, a flags enum uses the JSON number 0. Old readers may not accept that representation.
+                    var hasNumericZero = HasNumericZero(newType);
+                    if (hasNumericZero != HasNumericZero(oldType))
+                        Add(hasNumericZero == isAnswer, $"the enum '{newName}' {(hasNumericZero ? "can contain the number 0 and could not" : "cannot contain the number 0 and could")}");
+                }
+            }
         }
 
         _place = place;
@@ -331,6 +341,9 @@ internal sealed class ContractComparer
         schema.TryGetProperty("oneOf", out _) ? DerivedTypes : Object;
 
     private static string GetKind(JsonElement method) => HasFlag(method, "x-stream") ? "a stream" : HasFlag(method, "x-one-way") ? "a notification" : "a call";
+
+    private static bool HasNumericZero(JsonElement schema) => schema.TryGetProperty("anyOf", out var alternatives)
+        && alternatives.EnumerateArray().Any(static alternative => alternative.TryGetProperty("const", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number == 0);
 
     private static JsonElement GetSchema(JsonElement contract, string name) => contract.GetProperty("components").GetProperty("schemas").GetProperty(name);
 

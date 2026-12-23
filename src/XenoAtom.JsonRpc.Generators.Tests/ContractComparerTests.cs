@@ -189,6 +189,23 @@ public sealed class ContractComparerTests
             Compare(nullable, required));
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void FlagsNumericZeroCompatibilityDependsOnDirection(bool isAnswer)
+    {
+        var source = isAnswer ? Source.Replace("Rights rights, ", "") : Source.Replace("Task<Rights> RightsAsync(CancellationToken cancellationToken);", "");
+        var namedZero = OpenRpcTests.Describe(source).Json;
+        var numericZero = OpenRpcTests.Describe(source.Replace("None = 0", "None = 4")).Json;
+
+        CollectionAssert.AreEqual(
+            new[] { $"{(isAnswer ? "breaking" : "compatible")}: the enum 'Rights' can contain the number 0 and could not" },
+            Compare(namedZero, numericZero));
+        CollectionAssert.AreEqual(
+            new[] { $"{(isAnswer ? "compatible" : "breaking")}: the enum 'Rights' cannot contain the number 0 and could" },
+            Compare(numericZero, namedZero));
+    }
+
     /// <summary>A newer version of this library can write more into a description.</summary>
     [TestMethod]
     public void UnknownContentIsNoChange()
