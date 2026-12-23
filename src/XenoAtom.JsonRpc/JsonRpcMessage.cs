@@ -11,6 +11,9 @@ namespace XenoAtom.JsonRpc;
 /// <param name="Attachments">What cannot be JSON, such as file descriptors, in the order in which the JSON names them.</param>
 public readonly record struct JsonRpcMessage(ReadOnlyMemory<byte> Json, IReadOnlyList<IDisposable> Attachments)
 {
+    /// <summary>What cannot be JSON, such as file descriptors, in the order in which the JSON names them. It is empty when a transport did not set it.</summary>
+    public IReadOnlyList<IDisposable> Attachments { get => field ?? []; init; } = Attachments;
+
     /// <summary>
     /// Creates a message without attachments.
     /// </summary>

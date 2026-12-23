@@ -282,7 +282,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
         /// <summary>Disposes the attachments of a message that the receiver does not get.</summary>
         private static void DisposeCopies(in JsonRpcMessage message)
         {
-            // It is null in the default value.
+            // Of this transport, or none.
             if (message.Attachments is IDisposable[] copies) JsonRpcMemoryTransport.DisposeCopies(copies);
         }
 
