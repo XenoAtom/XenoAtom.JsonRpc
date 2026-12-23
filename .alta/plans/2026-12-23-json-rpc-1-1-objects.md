@@ -62,14 +62,14 @@ public interface ISurface : IAsyncDisposable
 
 ## The errors of the build
 
-`JRPC011` for each use of an object that does not work, and its text says what is possible: only `Task<T>` and `ValueTask<T>` of a method can return one. It covers a parameter, a member of a type, a value of a stream, an item of a list or dictionary, an interface that is not exactly an `IAsyncDisposable`, and a contract without `MaxAttachments`.
+`JRPC011` for each use of an object that does not work, and its text says what is possible: only `Task<T>` and `ValueTask<T>` of a method can return one. It covers a parameter, a member of a type, a value of a stream, an item of a list or dictionary, an interface that is generic, not visible, or not exactly an `IAsyncDisposable`, two objects of a contract with the same name, and a contract without `MaxAttachments`.
 
 ## Steps
 
 - [x] 1. **Runtime:** the connection of an object, its end, the limit, the memory transport. With a contract and a client written by hand.
-- [ ] 2. **Generator:** parser, client and service of an object, `JRPC011`. No step runs again after a change in an unrelated file.
-- [ ] 3. **Description:** OpenRPC, `rpc.discover`, comparison (`JRPC101` to `JRPC103`). `JsonRpcDynamicClient` fails with a clear error and disposes the attachment.
-- [ ] 4. **Documentation and sample:** `doc/contracts.md`, `doc/connections.md`, `doc/messages.md`, `doc/transports.md`, `doc/contract-files.md`, `readme.md`.
+- [x] 2. **Generator:** parser, client and service of an object, `JRPC011`. No step runs again after a change in an unrelated file.
+- [x] 3. **Description:** OpenRPC, `rpc.discover`, comparison (`JRPC101` to `JRPC103`). `JsonRpcDynamicClient` fails with a clear error and disposes the attachment.
+- [x] 4. **Documentation and sample:** `doc/contracts.md`, `doc/connections.md`, `doc/messages.md`, `doc/transports.md`, `doc/contract-files.md`, `readme.md`, and an alarm in `HelloRpc`.
 - [ ] 5. **Benchmark:** a one-way call on an object costs the same as on a normal connection.
 - [ ] 6. **Reviews**, as for 1.0.
 - [ ] 7. **To `main`** after the tag 1.0.0, then the release 1.1.0.
