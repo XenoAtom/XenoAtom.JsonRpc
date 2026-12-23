@@ -65,6 +65,16 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         foreach (var derived in definition.DerivedTypes) AddUsage(derived.Code, usage);
     }
 
+    /// <summary>Gets whether a type is an object with a connection of its own.</summary>
+    public static bool IsConnectedObject(ITypeSymbol type) => type.TypeKind == TypeKind.Interface && Attributes.FindAll(type, "JsonRpcObjectAttribute").Any();
+
+    /// <summary>Remembers an object with a connection of its own.</summary>
+    public void AddConnectedObject(INamedTypeSymbol type, string wireName)
+    {
+        var code = GetCode(type);
+        _definitions[code] = new TypeDefinition { Code = code, Name = type.Name, Shape = TypeShape.ConnectedObject, Documentation = GetSummary(type), WireName = wireName };
+    }
+
     /// <summary>
     /// Checks a type and all types inside of it.
     /// </summary>
@@ -80,6 +90,12 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         // Without nullable annotations, System.Text.Json accepts null too.
         var canBeNull = type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.NotAnnotated;
         if (_attachments.TryGet(type, out var attachment)) return CheckAttachment(type, attachment, owner) ? Create(TypeShape.Attachment) : null;
+        if (IsConnectedObject(type))
+        {
+            diagnostics.Report(Diagnostics.InvalidObject, owner, type.ToDisplayString(), "only a method can return it, as Task<T> or ValueTask<T>");
+            return null;
+        }
+
         if (GetSimpleShape(type) is { } simple) return Create(simple);
         if (type is IArrayTypeSymbol array)
         {
@@ -101,7 +117,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         if (IsFromSystem(named)) return Fail("of the types of .NET, only bool, numbers, string, Guid, DateTime, DateTimeOffset, TimeSpan, enums, arrays, List, IReadOnlyList, IEnumerable, Dictionary and IReadOnlyDictionary are possible");
         var hasDerivedTypes = Attributes.HasJson(named, "JsonDerivedTypeAttribute") || Attributes.HasJson(named, "JsonPolymorphicAttribute");
         if (named.TypeKind is not (TypeKind.Class or TypeKind.Struct) && !(named.TypeKind == TypeKind.Interface && hasDerivedTypes))
-            return Fail("only classes, records, structs, and interfaces with [JsonDerivedType] are possible");
+            return Fail("only classes, records, structs, interfaces with [JsonDerivedType], and as the result of a method interfaces with [JsonRpcObject] are possible");
         if (named.AllInterfaces.Any(static item => item.SpecialType == SpecialType.System_Collections_IEnumerable)) return Fail("a class that is a collection is not possible, use an array, List or Dictionary");
         if (_open.Contains(named)) return Fail("it contains itself");
         if (_known.Add(named))

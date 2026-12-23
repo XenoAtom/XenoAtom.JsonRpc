@@ -31,6 +31,7 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor AttachmentNotAllowed = Error("JRPC009", "Attachment in a contract without attachments", "'{0}' is an attachment, so the contract '{1}' needs a MaxAttachments above 0");
     public static readonly DiagnosticDescriptor InvalidConverter = Error("JRPC009", "Invalid converter of an attachment", "'{0}' cannot be the converter of the attachment '{1}': it must derive from JsonConverter<{1}>, not be abstract, and have a public constructor without parameters");
     public static readonly DiagnosticDescriptor OneWayWithResult = Error("JRPC010", "[OneWay] with a result", "'{0}' has a [OneWay], so it gets no answer and must return Task or ValueTask");
+    public static readonly DiagnosticDescriptor InvalidObject = Error("JRPC011", "Object with a connection of its own that is not possible", "'{0}' is an object with a connection of its own: {1}");
 
     private static DiagnosticDescriptor Error(string id, string title, string message) => new(id, title, message, "XenoAtom.JsonRpc", DiagnosticSeverity.Error, isEnabledByDefault: true);
 }

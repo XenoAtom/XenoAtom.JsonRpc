@@ -39,6 +39,11 @@ internal static class Names
     }
 
     /// <summary>
+    /// Gets the name of an interface without its <c>I</c>.
+    /// </summary>
+    public static string WithoutPrefix(string name) => name.Length > 1 && name[0] == 'I' && char.IsUpper(name[1]) ? name.Substring(1) : name;
+
+    /// <summary>
     /// Checks the name of a contract, of a method inside of it or of a permission. The first one is also the name of a file.
     /// </summary>
     public static bool IsWireName(string? name) =>

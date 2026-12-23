@@ -26,6 +26,9 @@ internal sealed class ContractParser
     private readonly string _wireName;
     private readonly TypeChecker _types;
 
+    /// <summary>The objects that methods return, each with its name and the place of the first method.</summary>
+    private readonly List<(INamedTypeSymbol Type, string Name, Location? Place)> _objects = [];
+
     private ContractParser(INamedTypeSymbol contract, AttributeData attribute, Compilation compilation, CancellationToken cancellationToken)
     {
         _contract = contract;
@@ -63,16 +66,14 @@ internal sealed class ContractParser
     private ContractResult Parse()
     {
         CheckContract();
-        var methods = new List<MethodModel>();
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var member in _contract.GetMembers())
+        var methods = ParseMethods(_contract, "", null);
+        var objects = new List<ObjectModel>();
+
+        // A method of an object can return a further one, which is then at the end of the list.
+        for (var i = 0; i < _objects.Count; i++)
         {
-            _cancellationToken.ThrowIfCancellationRequested();
-            _diagnostics.Fallback = member.Locations.FirstOrDefault(static location => location.IsInSource);
-            if (member is IPropertySymbol) Report(member, "a property is not a call, use a method");
-            else if (member is IEventSymbol) Report(member, "an event is not a call, use a method that returns IAsyncEnumerable");
-            else if (member is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion }) Report(member, "an operator is not a call");
-            else if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method && ParseMethod(method, names) is { } model) methods.Add(model);
+            var (type, name, place) = _objects[i];
+            objects.Add(new ObjectModel(TypeChecker.GetCode(type), name, $"{_wireName}/{name}", ParseMethods(type, name + ".", place).ToEquatableArray()));
         }
 
         _diagnostics.Fallback = null;
@@ -80,6 +81,7 @@ internal sealed class ContractParser
         if (_diagnostics.Count > 0) return new ContractResult(null, _diagnostics.ToArray());
 
         var code = TypeChecker.GetCode(_contract);
+        var allMethods = methods.Concat(objects.SelectMany(static item => item.Methods)).ToList();
         var contract = new ContractModel
         {
             Interface = code,
@@ -93,7 +95,8 @@ internal sealed class ContractParser
             JsonContext = context,
             Documentation = Documentation.Of(_contract, _cancellationToken).Summary,
             Methods = methods.ToEquatableArray(),
-            Types = _types.GetDefinitions(methods.SelectMany(static method => method.Parameters).Select(static parameter => parameter.Type), methods.Select(static method => method.Result).OfType<TypeReference>()),
+            Objects = objects.ToEquatableArray(),
+            Types = _types.GetDefinitions(allMethods.SelectMany(static method => method.Parameters).Select(static parameter => parameter.Type), allMethods.Select(static method => method.Result).OfType<TypeReference>()),
         };
         return new ContractResult(contract, default);
     }
@@ -121,17 +124,44 @@ internal sealed class ContractParser
         if (_maxAttachments < 0) ReportContract("MaxAttachments cannot be below 0");
         if (_contract.IsGenericType) ReportContract("it cannot be generic, or be inside of a generic type");
         if (!_contract.Interfaces.IsEmpty) ReportContract("it cannot have a base interface");
-        for (INamedTypeSymbol? type = _contract; type is not null; type = type.ContainingType)
-        {
-            if (type.IsFileLocal || type.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
-            {
-                ReportContract("it and the types around it must be public or internal");
-                break;
-            }
-        }
+        if (!IsVisible(_contract)) ReportContract("it and the types around it must be public or internal");
     }
 
-    private MethodModel? ParseMethod(IMethodSymbol method, HashSet<string> names)
+    /// <summary>Gets whether the generated file can use a type.</summary>
+    private static bool IsVisible(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
+        {
+            if (current.IsFileLocal || current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal)) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the methods of the contract or of an object.
+    /// </summary>
+    /// <param name="type">The interface.</param>
+    /// <param name="prefix">What the names of the methods inside of the contract begin with.</param>
+    /// <param name="place">The place for errors of an interface that is in another project.</param>
+    private List<MethodModel> ParseMethods(INamedTypeSymbol type, string prefix, Location? place)
+    {
+        var methods = new List<MethodModel>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var member in type.GetMembers())
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            _diagnostics.Fallback = member.Locations.FirstOrDefault(static location => location.IsInSource) ?? place;
+            if (member is IPropertySymbol) Report(member, "a property is not a call, use a method");
+            else if (member is IEventSymbol) Report(member, "an event is not a call, use a method that returns IAsyncEnumerable");
+            else if (member is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion }) Report(member, "an operator is not a call");
+            else if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary } method && ParseMethod(method, prefix, names) is { } model) methods.Add(model);
+        }
+
+        return methods;
+    }
+
+    private MethodModel? ParseMethod(IMethodSymbol method, string prefix, HashSet<string> names)
     {
         if (method.IsStatic || !method.IsAbstract || method.DeclaredAccessibility != Accessibility.Public)
         {
@@ -142,7 +172,7 @@ internal sealed class ContractParser
         if (method.IsGenericMethod) Report(method, "a method cannot be generic");
         if (method.IsVararg) Report(method, "a method cannot have __arglist");
         var shortName = Names.ToWireName(method.Name);
-        if (!Names.IsWireName(shortName)) _diagnostics.Report(Diagnostics.InvalidName, method, shortName, "method");
+        if (!Names.IsWireName(prefix + shortName)) _diagnostics.Report(Diagnostics.InvalidName, method, prefix + shortName, "method");
         else if (!names.Add(shortName)) _diagnostics.Report(Diagnostics.DuplicateMethod, method, shortName);
 
         var documentation = Documentation.Of(method, _cancellationToken);
@@ -157,14 +187,14 @@ internal sealed class ContractParser
         else if (resultType is not null)
         {
             if (isOneWay) _diagnostics.Report(Diagnostics.OneWayWithResult, method, method.Name);
-            result = CheckType(resultType, method);
+            result = kind != ReturnKind.Stream && TypeChecker.IsConnectedObject(resultType) ? AddObject((INamedTypeSymbol)resultType, method) : CheckType(resultType, method);
         }
 
         return new MethodModel
         {
             Name = method.Name,
             ShortWireName = shortName,
-            WireName = $"{_wireName}/{shortName}",
+            WireName = $"{_wireName}/{prefix}{shortName}",
             Return = kind ?? default,
             Result = result,
             Parameters = parameters.ToEquatableArray(),
@@ -175,6 +205,28 @@ internal sealed class ContractParser
             Documentation = documentation.Summary,
             ResultDocumentation = documentation.Returns,
         };
+    }
+
+    /// <summary>Remembers an object with a connection of its own, which a method returns.</summary>
+    private TypeReference AddObject(INamedTypeSymbol type, IMethodSymbol method)
+    {
+        if (_maxAttachments < 1) Report(method, $"its connection arrives as an attachment, so the contract '{_name}' needs a MaxAttachments above 0");
+        if (!_objects.Any(item => SymbolEqualityComparer.Default.Equals(item.Type, type)))
+        {
+            // At the interface, or at the method when it is in another project.
+            if (type.IsGenericType) Report(type, "it cannot be generic, or be inside of a generic type");
+            if (type.Interfaces.Length != 1 || !Attributes.Is(type.Interfaces[0], "System", "IAsyncDisposable")) Report(type, "its only base interface must be IAsyncDisposable, because DisposeAsync ends it");
+            if (!IsVisible(type)) Report(type, "it and the types around it must be public or internal");
+
+            var name = Names.ToCamelCase(Names.WithoutPrefix(type.Name));
+            if (_objects.Any(item => item.Name == name)) Report(type, $"another one of the contract '{_name}' has the name '{name}' too");
+            _objects.Add((type, name, method.Locations.FirstOrDefault(static location => location.IsInSource) ?? _diagnostics.Fallback));
+            _types.AddConnectedObject(type, $"{_wireName}/{name}");
+        }
+
+        return new TypeReference(TypeShape.ConnectedObject, TypeChecker.GetCode(type), IsValueType: false, type.NullableAnnotation != NullableAnnotation.NotAnnotated, Element: null);
+
+        void Report(ISymbol place, string reason) => _diagnostics.Report(Diagnostics.InvalidObject, place, type.ToDisplayString(), reason);
     }
 
     private List<ParameterModel> ParseParameters(IMethodSymbol method, Documentation documentation)

@@ -42,9 +42,21 @@ internal sealed record ContractModel
     /// <summary>The methods, in the order of the interface.</summary>
     public EquatableArray<MethodModel> Methods { get; init; }
 
-    /// <summary>The enums, objects and attachments that the methods use, also inside of other types, sorted by <see cref="TypeDefinition.Code"/>.</summary>
+    /// <summary>The objects with a connection of their own, in the order in which methods return them.</summary>
+    public EquatableArray<ObjectModel> Objects { get; init; }
+
+    /// <summary>The enums, objects and attachments that all methods use, also inside of other types, sorted by <see cref="TypeDefinition.Code"/>.</summary>
     public EquatableArray<TypeDefinition> Types { get; init; }
 }
+
+/// <summary>
+/// An interface with a <c>[JsonRpcObject]</c>, which a method of the contract returns.
+/// </summary>
+/// <param name="Interface">The interface in C#, with <c>global::</c>.</param>
+/// <param name="Name">The name inside of the contract, for example <c>surface</c> for <c>ISurface</c>.</param>
+/// <param name="WireName">The full name, for example <c>melody.display/surface</c>. The names of its methods begin with it and a point.</param>
+/// <param name="Methods">The methods, in the order of the interface.</param>
+internal sealed record ObjectModel(string Interface, string Name, string WireName, EquatableArray<MethodModel> Methods);
 
 internal enum ReturnKind
 {
@@ -60,7 +72,7 @@ internal sealed record MethodModel
     /// <summary>The name in C#, for example <c>SetTimeAsync</c>.</summary>
     public string Name { get; init; } = "";
 
-    /// <summary>The name inside of the contract, for example <c>setTime</c>.</summary>
+    /// <summary>The name inside of the contract or the object, for example <c>setTime</c>.</summary>
     public string ShortWireName { get; init; } = "";
 
     /// <summary>The full name on the wire, for example <c>sample.clock/setTime</c>.</summary>
@@ -137,13 +149,16 @@ internal enum TypeShape
     Enum,
     Object,
     Attachment,
+
+    /// <summary>An object with a connection of its own, see <see cref="ObjectModel"/>. Only a method can return it.</summary>
+    ConnectedObject,
 }
 
 /// <summary>
 /// The use of a type.
 /// </summary>
 /// <param name="Shape">How it looks in JSON.</param>
-/// <param name="Code">The type in C#, with <c>global::</c> and without <c>?</c> at its end. For an enum, an object and an attachment it is the <see cref="TypeDefinition.Code"/> of its definition.</param>
+/// <param name="Code">The type in C#, with <c>global::</c> and without <c>?</c> at its end. For an enum, an object, an attachment and a connected object it is the <see cref="TypeDefinition.Code"/> of its definition.</param>
 /// <param name="IsValueType">Whether it is a struct in C#.</param>
 /// <param name="CanBeNull">Whether it can be null.</param>
 /// <param name="Element">The type of the values of a list or of a dictionary, whose keys are always text.</param>
@@ -167,7 +182,7 @@ internal enum TypeUsage
 }
 
 /// <summary>
-/// An enum, an object or an attachment.
+/// An enum, an object, an attachment or a connected object.
 /// </summary>
 internal sealed record TypeDefinition
 {
@@ -202,6 +217,9 @@ internal sealed record TypeDefinition
 
     /// <summary>The converter of an attachment in C#, with <c>global::</c>.</summary>
     public string? Converter { get; init; }
+
+    /// <summary>The <see cref="ObjectModel.WireName"/> of a connected object.</summary>
+    public string? WireName { get; init; }
 }
 
 /// <summary>

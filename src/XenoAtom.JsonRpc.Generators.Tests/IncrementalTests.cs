@@ -31,6 +31,7 @@ public sealed class IncrementalTests
             Task<ClockState> GetStateAsync(Kind kind = Kind.Two, CancellationToken cancellationToken = default);
             [JsonRpcPermission("set"), Deadline(2.5)]
             Task SetAsync(List<ClockState?> states, Fd file, Shape shape, CancellationToken cancellationToken);
+            Task<IAlarm?> OpenAlarmAsync(CancellationToken cancellationToken);
         }
         """;
 
@@ -47,6 +48,7 @@ public sealed class IncrementalTests
         public enum Kind { One, Two }
         [JsonDerivedType(typeof(Circle), "circle")] public abstract record Shape;
         public sealed record Circle(double Radius) : Shape;
+        [JsonRpcObject] public interface IAlarm : IAsyncDisposable { [OneWay] Task RingAsync(int seconds, CancellationToken cancellationToken); }
         public sealed class Fd : IDisposable { public void Dispose() { } }
         public sealed class FdConverter : JsonConverter<Fd>
         {
@@ -107,6 +109,7 @@ public sealed class IncrementalTests
     [DataRow("return \"a\";", "var text = \"b\"; return text;", DisplayName = "Method body in a type of the contract")]
     [DataRow("Method() => 1;", "Method() => 1 + 1 + 1; // Moves the contract", DisplayName = "Method body before the contract in its file")]
     [DataRow("public interface IClock", "\n\n\npublic interface IClock", DisplayName = "White space in the contract")]
+    [DataRow("public interface IAlarm", "\n\n\npublic interface IAlarm", DisplayName = "White space in an object of the contract")]
     public void EditThatChangesNoContract(string text, string replacement)
     {
         var (before, after) = Edit([Contract, Types, Context, Other], text, replacement);
@@ -165,6 +168,8 @@ public sealed class IncrementalTests
     [DataRow("typeof(Circle), \"circle\"", "typeof(Circle), \"round\"")]
     [DataRow("FdConverter", "OtherConverter")]
     [DataRow("double Radius", "float Radius")]
+    [DataRow("RingAsync(int seconds", "RingAsync(int minutes")]
+    [DataRow("[OneWay] Task", "Task")]
     public void EditOfATypeInAnotherFileUpdatesTheContract(string text, string replacement)
     {
         string[] sources = text == "FdConverter" ? [Contract + Types, Context] : [Contract, Types, Context];

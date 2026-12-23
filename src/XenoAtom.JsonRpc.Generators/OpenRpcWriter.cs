@@ -31,6 +31,7 @@ internal readonly record struct ContractDescription(string Json, string Hash);
 /// <item><term><c>x-deadline-seconds</c></term><description>Of a method: how long a caller waits for the answer.</description></item>
 /// <item><term><c>x-default</c></term><description>Of a parameter: a default value that JSON has no text for, for example <c>NaN</c>.</description></item>
 /// <item><term><c>x-attachment</c></term><description>Of a schema: the value is an attachment of the message, and its JSON is that of the transport.</description></item>
+/// <item><term><c>x-object</c></term><description>Of a schema: the value is an object with a connection of its own, and <c>$object</c> is the position of the attachment with its other end. Of a method: it is called on the connection of this object. The value is the full name of the object, for example <c>melody.display/surface</c>.</description></item>
 /// <item><term><c>x-flags</c></term><description>Of a schema: the names that its text can contain, with a comma and a space between them.</description></item>
 /// <item><term><c>x-enum-descriptions</c></term><description>Of an enum: the documentation of its values.</description></item>
 /// <item><term><c>x-omitted</c></term><description>Of an object in an answer: the members that are left out for some values. All others are always there.</description></item>
@@ -67,7 +68,7 @@ internal sealed class OpenRpcWriter
 
     private string Write()
     {
-        foreach (var method in _contract.Methods)
+        foreach (var method in _contract.Methods.Concat(_contract.Objects.SelectMany(static item => item.Methods)))
         {
             foreach (var parameter in method.Parameters) AddUsed(parameter.Type);
             if (method.Result is { } result) AddUsed(result);
@@ -85,6 +86,11 @@ internal sealed class OpenRpcWriter
 
         _json.StartArray("methods");
         foreach (var method in _contract.Methods) WriteMethod(method);
+        foreach (var item in _contract.Objects)
+        {
+            foreach (var method in item.Methods) WriteMethod(method, item.WireName);
+        }
+
         _json.EndArray();
 
         if (_names.Count > 0)
@@ -135,7 +141,7 @@ internal sealed class OpenRpcWriter
         }
     }
 
-    private void WriteMethod(MethodModel method)
+    private void WriteMethod(MethodModel method, string? objectName = null)
     {
         _json.StartObject();
         _json.Write("name", Literals.ToJson(method.WireName));
@@ -170,6 +176,7 @@ internal sealed class OpenRpcWriter
             _json.EndObject();
         }
 
+        if (objectName is not null) _json.Write("x-object", Literals.ToJson(objectName));
         if (method.Return == ReturnKind.Stream) _json.Write("x-stream", "true");
         if (method.IsOneWay) _json.Write("x-one-way", "true");
         if (method.IsIdempotent) _json.Write("x-idempotent", "true");
@@ -268,7 +275,7 @@ internal sealed class OpenRpcWriter
 
     private static (string Type, (string Name, string Json)[] Others) GetRange(string minimum, string maximum) => ("integer", [("minimum", minimum), ("maximum", maximum)]);
 
-    /// <summary>Writes the schema of an enum, an object or an attachment.</summary>
+    /// <summary>Writes the schema of an enum, an object, an attachment or a connected object.</summary>
     private void WriteDefinition(string name, TypeDefinition type)
     {
         _json.StartObject(name);
@@ -276,6 +283,18 @@ internal sealed class OpenRpcWriter
         if (type.Shape == TypeShape.Attachment)
         {
             _json.Write("x-attachment", "true");
+        }
+        else if (type.Shape == TypeShape.ConnectedObject)
+        {
+            _json.Write("type", "\"object\"");
+            _json.StartObject("properties");
+            _json.StartObject("$object");
+            _json.Write("type", "\"integer\"");
+            _json.Write("minimum", "0");
+            _json.EndObject();
+            _json.EndObject();
+            _json.WriteArray("required", ["$object"]);
+            _json.Write("x-object", Literals.ToJson(type.WireName!));
         }
         else if (type.Shape == TypeShape.Enum)
         {
