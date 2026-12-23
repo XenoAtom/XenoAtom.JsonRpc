@@ -40,7 +40,7 @@ public interface ISurface : IAsyncDisposable
 | `JsonRpcOptions.OpenObject` | `Func<IDisposable, IJsonRpcTransport>?`: makes the transport of the caller from the attachment. |
 | `JsonRpcOptions.MaxObjects` | How many objects the services of a connection can have at the same time, 64 by default. |
 | `JsonRpcMethodInfo.ReturnsObject` | Whether a method returns an object. |
-| `JsonRpcMemoryTransport.CreateObjectPair`, `OpenObject` | Both options for tests. |
+| `JsonRpcMemoryTransport.CreateObjectPair`, `OpenObject` | Both options for tests. `CreateObjectPair()` is for objects without attachments, and the overload `(int maxAttachments, Func<IDisposable, IDisposable> copyAttachment)` for the others. |
 | `XenoAtom.JsonRpc.Generated` | `JsonRpcMethodFlags.Object`, `JsonRpcCall.ReturnObject`, `JsonRpcRequest.SendObjectAsync`, `JsonRpcClient.CloseAsync` |
 
 ## The messages
@@ -71,7 +71,7 @@ public interface ISurface : IAsyncDisposable
 - [x] 3. **Description:** OpenRPC, `rpc.discover`, comparison (`JRPC101` to `JRPC103`). `JsonRpcDynamicClient` fails with a clear error and disposes the attachment.
 - [x] 4. **Documentation and sample:** `doc/contracts.md`, `doc/connections.md`, `doc/messages.md`, `doc/transports.md`, `doc/contract-files.md`, `readme.md`, and an alarm in `HelloRpc`.
 - [x] 5. **Benchmark:** a one-way call on an object costs the same as on a normal connection (`ObjectBenchmarks`: 496 B on both, about 0.8 µs on both).
-- [ ] 6. **Reviews**, as for 1.0.
+- [x] 6. **Reviews**, as for 1.0: `codex:gpt-6-astra@xhigh` for the whole, `antigravity-acp:gemini-4-neon@high` for the state of the connections. They found six faults, which are corrected with tests: a generic object that crashed the compiler, generated names that hide each other (two), a `Completion` that came before `OpenObject` had ended, an attachment that was disposed twice, and a failure of an object that was not reported.
 - [ ] 7. **To `main`** after the tag 1.0.0, then the release 1.1.0.
 
 ## How it is verified
