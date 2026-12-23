@@ -7,6 +7,8 @@
 
   <ItemGroup>
     <PackageReference Include="MSTest" />
+    <!-- Only the other side of the interoperability tests. -->
+    <PackageReference Include="StreamJsonRpc" ExcludeAssets="analyzers;build" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
   </ItemGroup>
 
