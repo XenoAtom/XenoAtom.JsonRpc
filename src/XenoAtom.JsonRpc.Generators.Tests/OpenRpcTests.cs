@@ -122,6 +122,59 @@ public sealed partial class OpenRpcTests
         return OpenRpcWriter.Write((ContractModel)result.TrackedSteps[JsonRpcGenerator.ContractStep].Single().Outputs.Single().Value);
     }
 
+    /// <summary>A contract can change from arrays to <c>ReadOnlyMemory</c> and back without a new version, and the two sides can use different ones.</summary>
+    [TestMethod]
+    public void ReadOnlyMemoryIsDescribedAsAnArray()
+    {
+        const string source = $$"""
+            [JsonRpcContract("test", 1, Json = typeof(Json))]
+            public interface ITest
+            {
+                Task<byte[]> CopyAsync(byte[] bytes, byte[]? optional, int[] numbers, string?[]? texts = null, {{Token}} = default);
+                IAsyncEnumerable<byte[]?> ReadAsync(byte[][] parts, {{Token}});
+                Task<int[]?> GetAsync(Box box, {{Token}});
+                IAsyncEnumerable<Kind[]> WatchAsync({{Token}});
+            }
+            /// <summary>A box.</summary>
+            public sealed record Box(byte[] Bytes, byte[]? Optional, int[] Numbers)
+            {
+                /// <summary>The names.</summary>
+                public required string[] Names { get; set; }
+                [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Item?[]? Items { get; set; }
+                public Dictionary<string, List<byte[]>> Values { get; set; } = [];
+            }
+            public sealed record Item(int?[] Gaps);
+            public enum Kind { One, Two }
+            {{GeneratorHost.ContextOptions}}
+            [JsonSerializable(typeof(Box)), JsonSerializable(typeof(int[])), JsonSerializable(typeof(string[])), JsonSerializable(typeof(byte[][])), JsonSerializable(typeof(Kind[]))]
+            public sealed partial class Json : JsonSerializerContext;
+            """;
+        var memory = ArrayType.Replace(source.Replace("byte[][]", "ReadOnlyMemory<ReadOnlyMemory<byte>>"), "ReadOnlyMemory<$1>");
+        Assert.DoesNotContain("[]>", memory);
+        Assert.DoesNotContain("[] ", memory);
+        var (expected, actual) = (Describe(source), Describe(memory));
+        Assert.AreEqual(expected.Json, actual.Json);
+        Assert.AreEqual(expected.Hash, actual.Hash);
+    }
+
+    [GeneratedRegex(@"(\w+\??)\[\](?= |>|\?|\))")]
+    private static partial Regex ArrayType { get; }
+
+    [TestMethod]
+    public void DefaultValuesOfReadOnlyMemory()
+    {
+        var description = Parse(Describe($$"""
+            [JsonRpcContract("test", 1, Json = typeof(Json))]
+            public interface ITest { Task SendAsync(Box box, ReadOnlyMemory<byte> bytes = default, ReadOnlyMemory<int> numbers = default, ReadOnlyMemory<int>? optional = null, {{Token}} = default); }
+            public sealed record Box(ReadOnlyMemory<byte> Bytes = default, ReadOnlyMemory<int> Numbers = default, ReadOnlyMemory<byte>? Optional = null);
+            {{GeneratorHost.ContextOptions}}
+            [JsonSerializable(typeof(Box)), JsonSerializable(typeof(ReadOnlyMemory<int>))]
+            public sealed partial class Json : JsonSerializerContext;
+            """).Json);
+        CollectionAssert.AreEqual(new[] { "\"\"", "[]", "null" }, description.GetProperty("methods")[0].GetProperty("params").EnumerateArray().Skip(1).Select(static parameter => parameter.GetProperty("schema").GetProperty("default").GetRawText()).ToArray());
+        CollectionAssert.AreEqual(new[] { "\"\"", "[]", "null" }, description.GetProperty("components").GetProperty("schemas").GetProperty("Box").GetProperty("properties").EnumerateObject().Select(static property => property.Value.GetProperty("default").GetRawText()).ToArray());
+    }
+
     internal static JsonElement Parse(string json)
     {
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });

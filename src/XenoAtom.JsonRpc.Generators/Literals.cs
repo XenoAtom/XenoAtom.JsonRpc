@@ -69,7 +69,7 @@ internal static class Literals
     public static DefaultValue GetDefault(IParameterSymbol parameter, TypeReference type)
     {
         // The compiler gives null for null and for the default value of a struct.
-        if (parameter.ExplicitDefaultValue is not { } value) return type.CanBeNull ? new DefaultValue("null", "null") : new DefaultValue("default", GetDefaultJson(type.Shape));
+        if (parameter.ExplicitDefaultValue is not { } value) return type.CanBeNull ? new DefaultValue("null", "null") : new DefaultValue("default", GetDefaultJson(type));
 
         if (type.Shape == TypeShape.Enum)
         {
@@ -142,7 +142,8 @@ internal static class Literals
         _ => null,
     };
 
-    private static string? GetDefaultJson(TypeShape shape) => shape switch
+    /// <summary>Gets the default value of a type in JSON, or null for a reference type, which has none.</summary>
+    private static string? GetDefaultJson(TypeReference type) => type.Shape switch
     {
         TypeShape.Boolean => "false",
         <= TypeShape.Decimal => "0",
@@ -150,6 +151,8 @@ internal static class Literals
         TypeShape.DateTime => "\"0001-01-01T00:00:00\"",
         TypeShape.DateTimeOffset => "\"0001-01-01T00:00:00+00:00\"",
         TypeShape.TimeSpan => "\"00:00:00\"",
+        TypeShape.ByteMemory => "\"\"",
+        TypeShape.List when type.IsValueType => "[]",
         _ => null,
     };
 

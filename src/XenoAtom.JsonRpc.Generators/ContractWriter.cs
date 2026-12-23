@@ -23,7 +23,10 @@ internal sealed class ContractWriter
     private readonly List<string> _jsonFields = [];
     private readonly Dictionary<string, string> _jsonNames = new(StringComparer.Ordinal);
     private readonly HashSet<string> _usedJsonNames = new(StringComparer.Ordinal);
+
+    /// <summary>The converters that the context gets, with the type in C# as the key.</summary>
     private readonly Dictionary<string, string> _converters = new(StringComparer.Ordinal);
+    private readonly List<string> _converterFields = [];
     private bool _usesRequests;
     private bool _usesAnswers;
     private int _indent;
@@ -31,7 +34,7 @@ internal sealed class ContractWriter
     private ContractWriter(ContractModel contract)
     {
         _contract = contract;
-        foreach (var type in contract.Types.Where(static type => type.Shape is TypeShape.Attachment or TypeShape.Enum)) _converters.Add(type.Code, "s_converter" + (_converters.Count + 1));
+        AddConverters();
         _methods = GetMethods(contract.Methods);
         _objects = contract.Objects.Select(item => (item, GetMethods(item.Methods))).ToList();
 
@@ -39,6 +42,39 @@ internal sealed class ContractWriter
     }
 
     public static string Write(ContractModel contract) => new ContractWriter(contract).Write();
+
+    private void AddConverters()
+    {
+        const string converter = "global::System.Text.Json.Serialization.JsonConverter";
+        foreach (var type in _contract.Types)
+        {
+            if (type.Shape == TypeShape.Enum) Add(type.Code, $"{converter}<{type.Code}>", $"{Generated}JsonRpcTypes.Enum<{type.Code}>()");
+            else if (type.Shape == TypeShape.Attachment) Add(type.Code, type.Converter!, "new()");
+        }
+
+        // System.Text.Json reads null as an empty memory. A simple type that is a parameter or a result itself does not use the context.
+        var methods = _contract.Methods.Concat(_contract.Objects.SelectMany(static item => item.Methods)).ToArray();
+        foreach (var type in methods.SelectMany(static method => method.Parameters.Select(static parameter => parameter.Type).Append(method.Result)))
+        {
+            if (type is { IsSimple: false }) AddMemory(type);
+        }
+
+        foreach (var property in _contract.Types.SelectMany(static type => type.Properties)) AddMemory(property.Type);
+
+        void AddMemory(TypeReference type)
+        {
+            if (type.Element is { } element) AddMemory(element);
+            if (type.Shape != TypeShape.ByteMemory && type is not { Shape: TypeShape.List, IsValueType: true } || _converters.ContainsKey(type.Code)) return;
+            Add(type.Code, $"{converter}<{type.Code}>", $"{Generated}JsonRpcTypes.Memory<{type.Element?.NullableCode ?? "byte"}>()");
+        }
+
+        void Add(string code, string type, string value)
+        {
+            var name = "s_converter" + (_converters.Count + 1);
+            _converters.Add(code, name);
+            _converterFields.Add($"private static readonly {type} {name} = {value};");
+        }
+    }
 
     private string Write()
     {
@@ -214,7 +250,7 @@ internal sealed class ContractWriter
     private static string GetRead(ParameterCode parameter) => parameter.Model.Type.Shape switch
     {
         TypeShape.String => $"{Generated}JsonRpcReader.GetString(ref json)",
-        TypeShape.Bytes => $"{Generated}JsonRpcReader.GetBytes(ref json)",
+        TypeShape.Bytes or TypeShape.ByteMemory => $"{Generated}JsonRpcReader.GetBytes(ref json)",
         TypeShape.TimeSpan => $"{Generated}JsonRpcReader.GetTimeSpan(ref json)",
         <= TypeShape.Bytes => $"json.Get{parameter.Model.Type.Shape}()",
         _ => $"{Generated}JsonRpcReader.Get(ref json, {parameter.Json})",
@@ -225,13 +261,7 @@ internal sealed class ContractWriter
         if (_jsonFields.Count == 0) return;
         Line("private static class Json");
         Open();
-        foreach (var type in _contract.Types.Where(type => _converters.ContainsKey(type.Code)))
-        {
-            Line(type.Shape == TypeShape.Enum
-                ? $"private static readonly global::System.Text.Json.Serialization.JsonConverter<{type.Code}> {_converters[type.Code]} = {Generated}JsonRpcTypes.Enum<{type.Code}>();"
-                : $"private static readonly {type.Converter} {_converters[type.Code]} = new();");
-        }
-
+        foreach (var field in _converterFields) Line(field);
         var converters = string.Concat(_converters.Values.Select(static converter => ", " + converter));
         if (_usesRequests) Line($"private static readonly global::System.Text.Json.JsonSerializerOptions s_requests = {Generated}JsonRpcTypes.ForRequests({_contract.JsonContext}.Default{converters});");
         if (_usesAnswers) Line($"private static readonly global::System.Text.Json.JsonSerializerOptions s_answers = {Generated}JsonRpcTypes.ForAnswers({_contract.JsonContext}.Default{converters});");
@@ -296,6 +326,7 @@ internal sealed class ContractWriter
             TypeShape.Boolean => $"request.Json.WriteBoolean({name}, {value});",
             <= TypeShape.Decimal => $"request.Json.WriteNumber({name}, {value});",
             TypeShape.Bytes => $"request.Json.WriteBase64String({name}, {value});",
+            TypeShape.ByteMemory => $"request.Json.WriteBase64String({name}, {value}.Span);",
             TypeShape.TimeSpan => $"{Generated}JsonRpcWriter.WriteTimeSpan(request.Json, {name}, {value});",
             <= TypeShape.Bytes => $"request.Json.WriteString({name}, {value});",
             _ => $"{Generated}JsonRpcWriter.Write(request.Json, {name}, {value}, {parameter.Json});",

@@ -78,7 +78,7 @@ A type that is used in both directions must follow both columns.
 
 The methods of an [object](contracts.md#objects) count as those of the contract. A new name of the object breaks clients, because all its methods have this name.
 
-"Compatible" still needs a higher `Minor`. Changes of the documentation, or of the order of methods, members and enum values, need nothing. A new parameter must be the last one before the `CancellationToken`, otherwise it moves the others.
+"Compatible" still needs a higher `Minor`. Changes of the documentation, or of the order of methods, members and enum values, need nothing. Neither does another C# type with the same JSON, such as `List<T>` or `ReadOnlyMemory<T>` instead of `T[]`. A new parameter must be the last one before the `CancellationToken`, otherwise it moves the others.
 
 > [!NOTE]
 > A new required member of an answer is compatible, but a *newer* client cannot read the answer of an *older* service that does not send it. Make it nullable when your clients are updated before your services.

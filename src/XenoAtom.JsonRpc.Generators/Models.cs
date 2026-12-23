@@ -143,7 +143,10 @@ internal enum TypeShape
     TimeSpan,
     Bytes,
 
-    /// <summary>The last simple shape is <see cref="Bytes"/>. The others need a <c>JsonSerializerContext</c>, or a converter.</summary>
+    /// <summary><c>ReadOnlyMemory&lt;byte&gt;</c>, with the same JSON as <see cref="Bytes"/>. It is the last simple shape: the others need a <c>JsonSerializerContext</c>, or a converter.</summary>
+    ByteMemory,
+
+    /// <summary>An array, a list or a <c>ReadOnlyMemory&lt;T&gt;</c>, which is the only one that is a value type.</summary>
     List,
     Dictionary,
     Enum,
@@ -164,7 +167,7 @@ internal enum TypeShape
 /// <param name="Element">The type of the values of a list or of a dictionary, whose keys are always text.</param>
 internal sealed record TypeReference(TypeShape Shape, string Code, bool IsValueType, bool CanBeNull, TypeReference? Element)
 {
-    public bool IsSimple => Shape <= TypeShape.Bytes;
+    public bool IsSimple => Shape <= TypeShape.ByteMemory;
 
     /// <summary>The type in C#, with <c>?</c> when it can be null.</summary>
     public string NullableCode => CanBeNull ? Code + "?" : Code;

@@ -116,10 +116,10 @@ The generator does not run your constructor. It takes the arguments of the param
 
 | Allowed | Notes |
 | :--- | :--- |
-| `bool`, `string`, `Guid`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `byte[]` | |
+| `bool`, `string`, `Guid`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `byte[]`, `ReadOnlyMemory<byte>` | |
 | `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal` | `NaN` and infinity cannot be sent |
 | Enums, also with `[Flags]` | Sent as text. Only values that the enum has can be sent. |
-| Arrays with one dimension, `List<T>`, `IReadOnlyList<T>`, `IEnumerable<T>` | |
+| Arrays with one dimension, `ReadOnlyMemory<T>`, `List<T>`, `IReadOnlyList<T>`, `IEnumerable<T>` | See [Slices of arrays](#slices-of-arrays) |
 | `Dictionary<string, T>`, `IReadOnlyDictionary<string, T>` | The key is always `string` |
 | Classes, records and structs of your own | Not generic, and not a collection |
 | Abstract classes and interfaces with `[JsonDerivedType]` | See [Derived types](#derived-types) |
@@ -127,7 +127,7 @@ The generator does not run your constructor. It takes the arguments of the param
 | [Attachments](#attachments) | Only with `MaxAttachments` |
 | [Objects](#objects) | Only as the result of a method, and with `MaxAttachments` |
 
-Not possible are `object`, tuples, unions, other types of .NET, other generic types, and a type that contains itself. [Messages](messages.md#values) shows the JSON of each type.
+Not possible are `object`, tuples, unions, other types of .NET, other generic types, and a type that contains itself. Use `ReadOnlyMemory<T>` instead of `Memory<T>`, `Span<T>` and `ReadOnlySpan<T>`. [Messages](messages.md#values) shows the JSON of each type.
 
 ### The JSON context
 
@@ -180,7 +180,77 @@ public sealed class Pen
 A null for a parameter, a member or a result whose type does not allow it is an error.
 
 > [!WARNING]
-> A null *inside* of a list or a dictionary is accepted, also when the element type does not allow it. A `List<string>` from the other side can contain null. Check the elements when this matters.
+> A null *inside* of a list or a dictionary is accepted for each reference type, also when the element type does not allow it. A `List<string>` from the other side can contain null. Check the elements when this matters.
+
+### Slices of arrays
+
+A `ReadOnlyMemory<T>` is a part of an array. With it, a caller can send data from a rented array without a copy:
+
+```csharp
+[JsonRpcContract("sample.disk", 1)]
+public interface IDisk
+{
+    Task WriteAsync(long position, ReadOnlyMemory<byte> data, CancellationToken cancellationToken);
+
+    IAsyncEnumerable<ReadOnlyMemory<byte>> ReadAsync(long position, CancellationToken cancellationToken);
+}
+```
+
+```csharp
+public static async Task CopyAsync(Stream source, IDisk disk, CancellationToken cancellationToken)
+{
+    var buffer = ArrayPool<byte>.Shared.Rent(4096);
+    Task writing;
+    try
+    {
+        var length = await source.ReadAsync(buffer, cancellationToken);
+        writing = disk.WriteAsync(0, buffer.AsMemory(0, length), cancellationToken);
+    }
+    finally
+    {
+        ArrayPool<byte>.Shared.Return(buffer); // The message is written, so the call does not need it anymore
+    }
+
+    await writing;
+}
+```
+
+Its JSON and its description are those of `T[]`. So a contract can change from one to the other without a new version, and the two sides can use different ones. `default` is an empty array, not null.
+
+How long an array must stay unchanged:
+
+| `ReadOnlyMemory<T>` | The array under it |
+| :--- | :--- |
+| Passed to a client | Until the method has returned its task or its stream. This is also true in a [group](connections.md#groups), on an object, for a call that waits for a connection or is sent again, and for a stream that is read later. |
+| Received: a parameter in the service, a result or a value of a stream in the client | Belongs to the receiver alone. It can keep it. |
+| Returned by a service as a result | Must never change. The library reads it after the method has ended, and the service does not learn when. |
+| Returned by a service as a value of a stream | Until the library asks for the next value, or disposes the enumerator |
+
+> [!WARNING]
+> A service must not give the array of a result back to a pool: another user of the pool could overwrite it before it is sent. Return a new array, or a stream.
+
+> [!NOTE]
+> Only the clients of this library promise the first row. Another implementation of the interface, such as a fake in a test, can read the array until its task ends.
+
+An iterator can use one array for all its values, because the code after a `yield return` runs when the value is written:
+
+```csharp
+public async IAsyncEnumerable<ReadOnlyMemory<byte>> ReadAsync(long position, [EnumeratorCancellation] CancellationToken cancellationToken)
+{
+    await using var file = File.OpenRead(_path);
+    file.Position = position;
+    var buffer = ArrayPool<byte>.Shared.Rent(4096);
+    try
+    {
+        int length;
+        while ((length = await file.ReadAsync(buffer, cancellationToken)) > 0) yield return buffer.AsMemory(0, length);
+    }
+    finally
+    {
+        ArrayPool<byte>.Shared.Return(buffer);
+    }
+}
+```
 
 ### Derived types
 

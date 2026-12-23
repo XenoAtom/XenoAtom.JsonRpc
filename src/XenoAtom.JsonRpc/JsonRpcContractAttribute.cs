@@ -26,7 +26,7 @@ public class JsonRpcContractAttribute(string name, int version) : Attribute
 
     /// <summary>
     /// Gets or sets the <see cref="System.Text.Json.Serialization.JsonSerializerContext"/> that knows the types of the contract.
-    /// A contract that uses only simple types (<see langword="bool"/>, numbers, <see langword="string"/>, <see cref="Guid"/>, dates, times and <c>byte[]</c>) does not need one.
+    /// A contract that uses only simple types (<see langword="bool"/>, numbers, <see langword="string"/>, <see cref="Guid"/>, dates, times, <c>byte[]</c> and <see cref="ReadOnlyMemory{T}"/> of bytes) does not need one.
     /// </summary>
     public Type? Json { get; set; }
 

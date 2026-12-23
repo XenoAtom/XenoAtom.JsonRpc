@@ -21,13 +21,13 @@ public static class JsonRpcTypes
 
     /// <summary>Makes the settings for parameters.</summary>
     /// <param name="context">The context of the contract. Only its settings that the source generator allows have an effect: the others must not change the messages.</param>
-    /// <param name="converters">The converters of the attachments and, from <see cref="Enum{T}"/>, of the enums that the types contain.</param>
+    /// <param name="converters">The converters of what the types contain: of the attachments, from <see cref="Enum{T}"/> of the enums, and from <see cref="Memory{T}"/> of each <see cref="ReadOnlyMemory{T}"/>.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
     public static JsonSerializerOptions ForRequests(JsonSerializerContext context, params JsonConverter[] converters) => CreateOptions(context, converters, JsonUnmappedMemberHandling.Disallow);
 
     /// <summary>Makes the settings for results and the values of streams.</summary>
     /// <param name="context">The context of the contract. Only its settings that the source generator allows have an effect: the others must not change the messages.</param>
-    /// <param name="converters">The converters of the attachments and, from <see cref="Enum{T}"/>, of the enums that the types contain.</param>
+    /// <param name="converters">The converters of what the types contain: of the attachments, from <see cref="Enum{T}"/> of the enums, and from <see cref="Memory{T}"/> of each <see cref="ReadOnlyMemory{T}"/>.</param>
     /// <returns>The settings, for <see cref="Get{T}"/>.</returns>
     public static JsonSerializerOptions ForAnswers(JsonSerializerContext context, params JsonConverter[] converters) => CreateOptions(context, converters, JsonUnmappedMemberHandling.Skip);
 
@@ -55,6 +55,11 @@ public static class JsonRpcTypes
     /// <typeparam name="T">The enum.</typeparam>
     /// <returns>The converter.</returns>
     public static JsonConverter<T> Enum<T>() where T : struct, Enum => new EnumConverter<T>();
+
+    /// <summary>Gets the converter of a <see cref="ReadOnlyMemory{T}"/> for <see cref="ForRequests"/> and <see cref="ForAnswers"/>. Its JSON is the one of <c>T[]</c>, and <see langword="null"/> is an error.</summary>
+    /// <typeparam name="T">The type of the elements. The settings know it.</typeparam>
+    /// <returns>The converter.</returns>
+    public static JsonConverter<ReadOnlyMemory<T>> Memory<T>() => typeof(T) == typeof(byte) ? (JsonConverter<ReadOnlyMemory<T>>)(object)ByteMemoryConverter.Instance : new MemoryConverter<T>();
 
     /// <summary>Gets how the value type <typeparamref name="T"/> is read and written when it can be <see langword="null"/>.</summary>
     /// <typeparam name="T">The value type.</typeparam>
@@ -117,8 +122,11 @@ public static class JsonRpcTypes
     /// <summary>Gets how <see cref="System.TimeSpan"/> is read and written.</summary>
     public static JsonTypeInfo<TimeSpan> TimeSpan { get; } = Get<TimeSpan>(s_simple);
 
-    /// <summary>Gets how <c>byte[]</c>, in Base64 is read and written.</summary>
+    /// <summary>Gets how <c>byte[]</c> is read and written, in Base64.</summary>
     public static JsonTypeInfo<byte[]> Bytes { get; } = Get<byte[]>(s_simple);
+
+    /// <summary>Gets how a <see cref="ReadOnlyMemory{T}"/> of bytes is read and written, in Base64.</summary>
+    public static JsonTypeInfo<ReadOnlyMemory<byte>> ByteMemory { get; } = Get<ReadOnlyMemory<byte>>(s_simple);
 
     /// <summary>Gets how the answer of <see cref="DiscoverMethod"/> is written.</summary>
     internal static JsonTypeInfo<JsonElement> JsonElement { get; } = Get<JsonElement>(s_simple);
@@ -184,6 +192,7 @@ public static class JsonRpcTypes
             if (type == typeof(DateTimeOffset)) return JsonMetadataServices.CreateValueInfo<DateTimeOffset>(options, JsonMetadataServices.DateTimeOffsetConverter);
             if (type == typeof(TimeSpan)) return JsonMetadataServices.CreateValueInfo<TimeSpan>(options, JsonMetadataServices.TimeSpanConverter);
             if (type == typeof(byte[])) return JsonMetadataServices.CreateValueInfo<byte[]>(options, JsonMetadataServices.ByteArrayConverter);
+            if (type == typeof(ReadOnlyMemory<byte>)) return JsonMetadataServices.CreateValueInfo<ReadOnlyMemory<byte>>(options, ByteMemoryConverter.Instance);
             if (type == typeof(JsonElement)) return JsonMetadataServices.CreateValueInfo<JsonElement>(options, JsonMetadataServices.JsonElementConverter);
             return null;
         }

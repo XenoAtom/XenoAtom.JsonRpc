@@ -267,7 +267,7 @@ internal sealed class OpenRpcWriter
         TypeShape.DateTimeOffset => ("string", [("format", "\"date-time\"")]),
         // Days, hours, minutes, seconds and fractions: the format duration of JSON Schema is another one
         TypeShape.TimeSpan => ("string", [("pattern", Literals.ToJson(@"^-?([0-9]{1,8}\.)?([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,7})?$"))]),
-        TypeShape.Bytes => ("string", [("contentEncoding", "\"base64\"")]),
+        TypeShape.Bytes or TypeShape.ByteMemory => ("string", [("contentEncoding", "\"base64\"")]),
         TypeShape.List => ("array", []),
         TypeShape.Dictionary => ("object", []),
         _ => throw new ArgumentOutOfRangeException(nameof(shape)),

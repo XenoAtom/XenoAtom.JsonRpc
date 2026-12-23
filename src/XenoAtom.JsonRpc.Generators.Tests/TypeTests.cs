@@ -52,6 +52,9 @@ public sealed class TypeTests
     [DataRow("(int A, int B)")]
     [DataRow("int[,]")]
     [DataRow("object[]")]
+    [DataRow("ReadOnlyMemory<object>")]
+    [DataRow("ReadOnlyMemory<char>")]
+    [DataRow("ArraySegment<byte>")]
     [DataRow("List<object>")]
     [DataRow("HashSet<int>")]
     [DataRow("IList<int>")]
@@ -79,6 +82,39 @@ public sealed class TypeTests
                 Task<List<object>> {|JRPC005:ListAsync|}(object[] {|JRPC005:values|}, CancellationToken cancellationToken);
             }
             """);
+    }
+
+    [TestMethod]
+    [DataRow("Memory<byte>")]
+    [DataRow("Memory<string>?")]
+    [DataRow("Span<int>")]
+    [DataRow("ReadOnlySpan<byte>")]
+    public void ReadOnlyMemoryInsteadOfOtherSlices(string type)
+    {
+        var message = GeneratorHost.ExpectErrors($$"""
+            [JsonRpcContract("documents", 1)]
+            public interface IDocuments { Task WriteAsync({{type}} {|JRPC005:value|}, CancellationToken cancellationToken); }
+            """).Single();
+        Assert.Contains("use ReadOnlyMemory<T>", message);
+    }
+
+    [TestMethod]
+    public void OnlyReadOnlyMemoryOfBytesNeedsNoContext()
+    {
+        GeneratorHost.GenerateValid(GeneratorHost.Compile("""
+            [JsonRpcContract("documents", 1)]
+            public interface IDocuments
+            {
+                Task<ReadOnlyMemory<byte>> CopyAsync(ReadOnlyMemory<byte> value, ReadOnlyMemory<byte>? other = null, CancellationToken cancellationToken = default);
+                IAsyncEnumerable<ReadOnlyMemory<byte>?> ReadAsync(CancellationToken cancellationToken);
+            }
+            """));
+        var message = GeneratorHost.ExpectErrors("""
+            [{|JRPC007:JsonRpcContract("documents", 1)|}]
+            public interface IDocuments { Task<ReadOnlyMemory<int>?> CopyAsync(ReadOnlyMemory<ReadOnlyMemory<byte>> value, CancellationToken cancellationToken); }
+            """).Single();
+        Assert.Contains("[JsonSerializable(typeof(System.ReadOnlyMemory<int>))]", message);
+        Assert.Contains("[JsonSerializable(typeof(System.ReadOnlyMemory<System.ReadOnlyMemory<byte>>))]", message);
     }
 
     [TestMethod]
@@ -110,6 +146,8 @@ public sealed class TypeTests
                 public float Float { get; set; } public double Double { get; set; } public decimal Decimal { get; set; } public string Text { get; set; } = "";
                 public Guid Id { get; set; } public DateTime Time { get; set; } public DateTimeOffset Offset { get; set; } public TimeSpan Duration { get; set; }
                 public int? Optional { get; set; } public byte[] Bytes { get; set; } = []; public DayOfWeek Day { get; set; }
+                public ReadOnlyMemory<byte> Slice { get; set; } public ReadOnlyMemory<byte>? OptionalSlice { get; set; } public ReadOnlyMemory<Nested?> Slices { get; set; }
+                [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ReadOnlyMemory<Kind?>? OmittedSlice { get; set; } public List<ReadOnlyMemory<byte>> Parts { get; set; } = [];
                 public List<string> Items { get; set; } = []; public Dictionary<string, int> Values { get; set; } = []; public Kind Kind { get; set; } public Nested? Nested { get; init; }
                 [JsonIgnore] public object? Ignored { get; set; }
                 [JsonIgnore(Condition = JsonIgnoreCondition.Always)] public int Computed => 5;
@@ -142,6 +180,7 @@ public sealed class TypeTests
     [DataRow("public sealed class Request { public string Id { get; } public Request(int {|JRPC005:id|}) { Id = id.ToString(); } }", "same name and type")]
     [DataRow("public sealed class Request { public string Id { get; set; } = \"\"; public string {|JRPC005:this|}[int index] => Id; }", "indexer")]
     [DataRow("public sealed class Request { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int {|JRPC005:Id|} { get; set; } }", "WhenWritingNull")]
+    [DataRow("public sealed class Request { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ReadOnlyMemory<byte> {|JRPC005:Id|} { get; set; } }", "WhenWritingNull")]
     [DataRow("public sealed class Request { [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public required string? {|JRPC005:Id|} { get; set; } }", "required")]
     [DataRow("public sealed class Request { [JsonRequired, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int {|JRPC005:Id|} { get; set; } }", "required")]
     [DataRow("public sealed record Request([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? {|JRPC005:Id|});", "required")]
@@ -159,6 +198,7 @@ public sealed class TypeTests
     [DataRow("[JsonNamingPolicy(JsonKnownNamingPolicy.SnakeCaseLower)] public class {|JRPC005:RequestBase|} { public int LineCount { get; set; } } public sealed class Request : RequestBase;", "[JsonNamingPolicy]")]
     [DataRow("[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public sealed record {|JRPC005:Request|}(string? Text);", "[JsonIgnore]")]
     [DataRow("public sealed class Request { public Request? {|JRPC005:Next|} { get; set; } }", "contains itself")]
+    [DataRow("public sealed class Request { public ReadOnlyMemory<Request> {|JRPC005:Next|} { get; set; } }", "contains itself")]
     [DataRow("public sealed class Request { public List<Node> Nodes { get; set; } = []; } public sealed class Node { public List<Request> {|JRPC005:Requests|} { get; set; } = []; }", "contains itself")]
     [DataRow("public class RequestBase { public Nested Nested { get; set; } = new(); } public sealed class Request : RequestBase; public sealed class Nested { public string {|JRPC005:Value|} { get; } = \"\"; }", "'Value' has no public setter")]
     [DataRow("public sealed class Request { public string Name { get; set; } = \"\"; [JsonPropertyName(\"name\")] public string {|JRPC006:Other|} { get; set; } = \"\"; }", "'name'")]

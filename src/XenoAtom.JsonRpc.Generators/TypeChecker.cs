@@ -15,6 +15,7 @@ namespace XenoAtom.JsonRpc.Generators;
 internal sealed class TypeChecker(Compilation compilation, string contract, int maxAttachments, DiagnosticBag diagnostics, CancellationToken cancellationToken)
 {
     private const string JsonSerialization = "System.Text.Json.Serialization";
+    private const string ReadOnlyMemory = "ReadOnlyMemory`1";
 
     // The values of JsonIgnoreCondition
     private const int IgnoreAlways = 1;
@@ -104,6 +105,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         }
 
         if (type.TypeKind == TypeKind.Error) return Fail("it does not exist, or another source generator writes it, and a generator cannot see the types of another one");
+        if (IsMemoryType(type, "Memory`1") || IsMemoryType(type, "Span`1") || IsMemoryType(type, "ReadOnlySpan`1")) return Fail("use ReadOnlyMemory<T>");
         if (type.SpecialType is SpecialType.System_Object or SpecialType.System_IntPtr or SpecialType.System_UIntPtr || type.IsRefLikeType || type is not INamedTypeSymbol named)
             return Fail("object, dynamic, pointers, native integers, ref structs and type parameters have no fixed JSON");
         if (IsUnion(named)) return Fail("a union is not possible, use an abstract record with a [JsonDerivedType] for each type that it can be");
@@ -114,7 +116,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         }
 
         if (named.IsGenericType) return CheckCollection(named);
-        if (IsFromSystem(named)) return Fail("of the types of .NET, only bool, numbers, string, Guid, DateTime, DateTimeOffset, TimeSpan, enums, arrays, List, IReadOnlyList, IEnumerable, Dictionary and IReadOnlyDictionary are possible");
+        if (IsFromSystem(named)) return Fail("of the types of .NET, only bool, numbers, string, Guid, DateTime, DateTimeOffset, TimeSpan, enums, arrays, ReadOnlyMemory, List, IReadOnlyList, IEnumerable, Dictionary and IReadOnlyDictionary are possible");
         var hasDerivedTypes = Attributes.HasJson(named, "JsonDerivedTypeAttribute") || Attributes.HasJson(named, "JsonPolymorphicAttribute");
         if (named.TypeKind is not (TypeKind.Class or TypeKind.Struct) && !(named.TypeKind == TypeKind.Interface && hasDerivedTypes))
             return Fail("only classes, records, structs, interfaces with [JsonDerivedType], and as the result of a method interfaces with [JsonRpcObject] are possible");
@@ -142,12 +144,13 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             switch (collection.OriginalDefinition.MetadataName)
             {
                 case "List`1" or "IReadOnlyList`1" or "IEnumerable`1" when IsGenericCollection(collection):
+                case ReadOnlyMemory when IsMemoryType(collection, ReadOnlyMemory):
                     return Check(collection.TypeArguments[0], owner) is { } element ? Create(TypeShape.List, element) : null;
                 case "Dictionary`2" or "IReadOnlyDictionary`2" when IsGenericCollection(collection):
                     if (collection.TypeArguments[0].SpecialType != SpecialType.System_String) return Fail("the keys of a dictionary must be string");
                     return Check(collection.TypeArguments[1], owner) is { } value ? Create(TypeShape.Dictionary, value) : null;
                 default:
-                    return Fail("of the generic types, only List, IReadOnlyList, IEnumerable, Dictionary, IReadOnlyDictionary and Nullable are possible");
+                    return Fail("of the generic types, only ReadOnlyMemory, List, IReadOnlyList, IEnumerable, Dictionary, IReadOnlyDictionary and Nullable are possible");
             }
         }
     }
@@ -155,6 +158,8 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     private void Report(ISymbol owner, ITypeSymbol type, string reason) => diagnostics.Report(Diagnostics.UnsupportedType, owner, type.ToDisplayString(), reason);
 
     private static bool IsGenericCollection(INamedTypeSymbol type) => type.ContainingType is null && type.ContainingNamespace.ToDisplayString() == "System.Collections.Generic";
+
+    private static bool IsMemoryType(ITypeSymbol type, string metadataName) => Attributes.Is(type, "System", metadataName);
 
     private static bool IsFromSystem(INamedTypeSymbol type)
     {
@@ -185,6 +190,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         SpecialType.System_String => TypeShape.String,
         SpecialType.System_DateTime => TypeShape.DateTime,
         _ when type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte } => TypeShape.Bytes,
+        _ when IsMemoryType(type, ReadOnlyMemory) && ((INamedTypeSymbol)type).TypeArguments[0].SpecialType == SpecialType.System_Byte => TypeShape.ByteMemory,
         _ when Attributes.Is(type, "System", "Guid") => TypeShape.Guid,
         _ when Attributes.Is(type, "System", "DateTimeOffset") => TypeShape.DateTimeOffset,
         _ when Attributes.Is(type, "System", "TimeSpan") => TypeShape.TimeSpan,

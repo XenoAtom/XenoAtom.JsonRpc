@@ -30,14 +30,14 @@ public sealed class IncrementalTests
             /// <param name="kind">The kind.</param>
             Task<ClockState> GetStateAsync(Kind kind = Kind.Two, CancellationToken cancellationToken = default);
             [JsonRpcPermission("set"), Deadline(2.5)]
-            Task SetAsync(List<ClockState?> states, Fd file, Shape shape, CancellationToken cancellationToken);
+            Task SetAsync(List<ClockState?> states, Fd file, Shape shape, ReadOnlyMemory<byte> bytes, ReadOnlyMemory<Kind> kinds, CancellationToken cancellationToken);
             Task<IAlarm?> OpenAlarmAsync(CancellationToken cancellationToken);
         }
         """;
 
     private const string Types = """
         /// <summary>The state.</summary>
-        public sealed record ClockState(DateTimeOffset Now, int Size = 5)
+        public sealed record ClockState(DateTimeOffset Now, int Size = 5, ReadOnlyMemory<int>? Numbers = null)
         {
             public string Text { get; set; } = Create();
             private static string Create()
@@ -59,7 +59,7 @@ public sealed class IncrementalTests
 
     private const string Context = """
         [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
-        [JsonSerializable(typeof(ClockState)), JsonSerializable(typeof(Kind)), JsonSerializable(typeof(List<ClockState>)), JsonSerializable(typeof(Shape))]
+        [JsonSerializable(typeof(ClockState)), JsonSerializable(typeof(Kind)), JsonSerializable(typeof(List<ClockState>)), JsonSerializable(typeof(Shape)), JsonSerializable(typeof(ReadOnlyMemory<Kind>))]
         public sealed partial class ClockJson : JsonSerializerContext;
         """;
 
@@ -168,6 +168,8 @@ public sealed class IncrementalTests
     [DataRow("typeof(Circle), \"circle\"", "typeof(Circle), \"round\"")]
     [DataRow("FdConverter", "OtherConverter")]
     [DataRow("double Radius", "float Radius")]
+    [DataRow("ReadOnlyMemory<int>? Numbers", "ReadOnlyMemory<long>? Numbers")]
+    [DataRow("ReadOnlyMemory<int>? Numbers", "int[]? Numbers")]
     [DataRow("RingAsync(int seconds", "RingAsync(int minutes")]
     [DataRow("[OneWay] Task", "Task")]
     public void EditOfATypeInAnotherFileUpdatesTheContract(string text, string replacement)

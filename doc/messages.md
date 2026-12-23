@@ -165,10 +165,10 @@ Ignore other notifications whose name begins with `$/` and that you do not know.
 | `DateTimeOffset` | `"2026-12-24T18:00:00+00:00"` |
 | `DateTime` | The same, with `Z`, an offset or nothing at the end, depending on its `Kind` |
 | `TimeSpan` | `"1.02:03:04.5000000"`: days, hours, minutes, seconds. Days and fractions can be missing. |
-| `byte[]` | A string in Base64 |
+| `byte[]`, `ReadOnlyMemory<byte>` | A string in Base64 |
 | Enum | Its name: `"High"`. When it is read, upper and lower case do not matter. A number is an error. |
 | Enum with `[Flags]` | The names with `, ` between them: `"Read, Write"`. No flag is the name of the value 0, or the number `0` when there is no such name. |
-| List or array | An array |
+| List, array, or `ReadOnlyMemory<T>` | An array |
 | Dictionary | An object |
 | Class, record or struct | An object with the members in camelCase |
 | Derived type | An object that also has `$type`, or the member that the contract names. It can be at any position. |
