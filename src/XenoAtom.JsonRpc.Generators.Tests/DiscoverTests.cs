@@ -131,7 +131,8 @@ public sealed class DiscoverTests
         {
             var type = s_assembly.Value.GetType(name switch { "test.one" => "One.IOne", "test.one-two" => "Two.ITwo", _ => "Three.IOne" }, throwOnError: true)!;
             var service = typeof(DispatchProxy).GetMethod(nameof(DispatchProxy.Create), 2, [])!.MakeGenericMethod(type, typeof(NoService)).Invoke(null, null);
-            typeof(JsonRpcConnection).GetMethod(nameof(JsonRpcConnection.Serve))!.MakeGenericMethod(type).Invoke(connection, [service]);
+            var info = (JsonRpcContractInfo)typeof(JsonRpcContract<>).MakeGenericType(type).GetProperty("Info")!.GetValue(null)!;
+            connection.Serve(info, service!);
         }
         connection.Start();
 
