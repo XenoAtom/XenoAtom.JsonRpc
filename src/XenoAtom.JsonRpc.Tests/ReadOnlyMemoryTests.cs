@@ -428,20 +428,6 @@ public sealed class ReadOnlyMemoryTests
         }
     }
 
-    /// <summary>Sends nothing before the gate is open.</summary>
-    private sealed class GatedTransport(IJsonRpcTransport inner, Task gate) : IJsonRpcTransport
-    {
-        public async ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
-        {
-            await gate.ConfigureAwait(false);
-            await inner.SendAsync(message, cancellationToken).ConfigureAwait(false);
-        }
-
-        public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken) => inner.ReceiveAsync(maxBytes, cancellationToken);
-
-        public ValueTask DisposeAsync() => inner.DisposeAsync();
-    }
-
     /// <summary>Sends each call to the contract with a prefix, whatever contract the client has, and keeps the messages without it.</summary>
     private sealed class RenamingTransport(IJsonRpcTransport inner, string prefix, ConcurrentQueue<string> messages) : IJsonRpcTransport
     {

@@ -305,4 +305,73 @@ public sealed class TypeTests
 
         Assert.Contains(expected, ExpectError("public sealed class Request { public Part? Part { get; set; } } " + types));
     }
+
+    [TestMethod]
+    public void EveryElementOfReadOnlyMemoryCompiles()
+    {
+        string[] elements =
+        [
+            "bool", "byte", "sbyte", "short", "ushort", "int", "uint", "long", "ulong",
+            "float", "double", "decimal", "string", "string?", "Guid", "DateTime", "DateTimeOffset", "TimeSpan",
+            "int?", "DayOfWeek", "DayOfWeek?", "Point", "Point?", "Item", "Item?", "Shape", "Shape?",
+            "int[]", "byte[]", "List<string?>", "IReadOnlyList<int>", "IEnumerable<int?>",
+            "Dictionary<string, int?>", "IReadOnlyDictionary<string, string?>", "ReadOnlyMemory<int>", "ReadOnlyMemory<int>?",
+        ];
+        var types = elements.Select(static type => $"ReadOnlyMemory<{type}>").ToArray();
+        var methods = types.SelectMany(static type => new[] { type, type + "?" }).Select(static (type, i) => $"""
+            Task<{type}> Call{i}Async({type} value = default, CancellationToken cancellationToken = default);
+            ValueTask<{type}> Value{i}Async({type} value, CancellationToken cancellationToken);
+            IAsyncEnumerable<{type}> Stream{i}Async({type} value, CancellationToken cancellationToken);
+            """);
+        GeneratorHost.GenerateValid(GeneratorHost.Compile($$"""
+            [JsonRpcContract("test.memory-elements", 1, Json = typeof(Json))]
+            public interface IElements
+            {
+                {{string.Join("\n", methods)}}
+            }
+            public readonly record struct Point(int X);
+            public sealed record Item(string? Name);
+            [JsonDerivedType(typeof(Circle), "circle")] public abstract record Shape;
+            public sealed record Circle(double Radius) : Shape;
+            {{GeneratorHost.ContextOptions}}
+            {{string.Join("\n", types.Select(static type => type.Replace("string?", "string").Replace("Item?", "Item").Replace("Shape?", "Shape")).Distinct().Select(static type => $"[JsonSerializable(typeof({type}))]"))}}
+            public sealed partial class Json : JsonSerializerContext;
+            """));
+    }
+
+    [TestMethod]
+    public void ReadOnlyMemoryCompilesWhereTypesHideNames()
+    {
+        GeneratorHost.GenerateValid(GeneratorHost.Compile("""
+            namespace Shadows
+            {
+                public sealed class System;
+                public sealed class JsonRpcTypes;
+                public sealed class Client;
+                public sealed class ReadOnlyMemory;
+                public static class Types
+                {
+                    public sealed record Item(string? Name);
+                    public readonly record struct Label(string? Text)
+                    {
+                        public static implicit operator Label(string? text) => new(text);
+                    }
+                }
+                [global::XenoAtom.JsonRpc.JsonRpcContract("test.shadows", 1, Json = typeof(Json))]
+                public interface IReview
+                {
+                    global::System.Threading.Tasks.Task<global::System.ReadOnlyMemory<Types.Item?>?> ItemsAsync(
+                        global::System.ReadOnlyMemory<Types.Label?> value = default,
+                        global::System.ReadOnlyMemory<global::System.ReadOnlyMemory<int>?>? nested = null,
+                        global::System.Threading.CancellationToken cancellationToken = default);
+                }
+                [global::System.Text.Json.Serialization.JsonSourceGenerationOptions(
+                    PropertyNamingPolicy = global::System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase)]
+                [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.ReadOnlyMemory<Types.Item>))]
+                [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.ReadOnlyMemory<Types.Label?>))]
+                [global::System.Text.Json.Serialization.JsonSerializable(typeof(global::System.ReadOnlyMemory<global::System.ReadOnlyMemory<int>?>))]
+                public sealed partial class Json : global::System.Text.Json.Serialization.JsonSerializerContext;
+            }
+            """));
+    }
 }
