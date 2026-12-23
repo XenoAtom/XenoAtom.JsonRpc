@@ -448,20 +448,19 @@ public sealed partial class JsonRpcConnection
     /// <returns>Whether this thread has to send the message now.</returns>
     private bool AddToGroup(GroupAnswer group, in MessageBuffer answer, out MessageBuffer message)
     {
-        // Those that wait leave before an answer that does not fit.
-        var waiting = answer.Fit();
-        var isSender = group.TryTakeFull(waiting, out message) && AddMessage(message);
-        group.Add(waiting);
-        if (TryEndGroup(group, out var last) && AddMessage(last))
+        var added = answer.Fit();
+
+        // Those that wait leave before an answer that does not fit into their message, and all of them when the groups and the queue hold too much together.
+        var isSender = group.TryTakeFull(added, out message) && AddMessage(message);
+        group.Add(added);
+        var isTooMuch = _heldBytes + BytesInGroups > Options.MaxQueuedBytes;
+        if ((TryEndGroup(group, out var last) || (isTooMuch && group.TryTake(out last))) && AddMessage(last))
         {
             message = last;
             isSender = true;
         }
         return isSender;
     }
-
-    /// <summary>Gets whether one more answer can wait in a group. Under the lock.</summary>
-    internal bool HasRoomFor(in MessageBuffer answer) => _heldBytes + BytesInGroups + answer.HeldBytes <= Options.MaxQueuedBytes;
 
     /// <summary>Ends the wait for one answer. Under the lock.</summary>
     /// <returns>Whether it was the last one, and there is a message to send.</returns>

@@ -118,11 +118,36 @@ public sealed class WaitingMessageTests
         {
             // Each call gets one answer.
             slow.SetResult(0);
+            Assert.IsTrue(SpinWait.SpinUntil(() => GetAnswerCount(peer) == Groups * (Calls + 1), Expect.Limit));
             var ids = peer.Received.SelectMany(static text => JsonDocument.Parse(text).RootElement.EnumerateArray()).Select(static answer => answer.GetProperty("id").GetInt32()).Order().ToArray();
             CollectionAssert.AreEqual(Enumerable.Range(0, Groups * (Calls + 1)).ToArray(), ids);
         }
         await peer.CloseAsync();
     }
+
+    /// <summary>An answer can be the first one of its group. It does not wait either when the others hold all that they can.</summary>
+    [TestMethod]
+    public async Task FirstAnswerOfAnOpenGroupLeavesWhenNoMoreCanWait()
+    {
+        // The array of one of these answers has 64 KiB, so three can wait.
+        const int Groups = 10, Waiting = 3;
+        var slow = new TaskCompletionSource<int>();
+        var (connection, peer) = Peer.Connect(new JsonRpcOptions { MaxQueuedBytes = 256 * 1024 }, new object[] { new HandWrittenService { Add = (_, _, _) => new ValueTask<int>(slow.Task) }, new LargeService() });
+        await using var lifetime = connection;
+        for (var group = 0; group < Groups; group++)
+        {
+            await peer.SendAsync($$"""[{"jsonrpc":"2.0","id":{{2 * group}},"method":"test.hand/add","params":[1,2]},{"jsonrpc":"2.0","id":{{2 * group + 1}},"method":"test.large/get","params":[40000]}]""");
+        }
+        Assert.AreEqual(Groups - Waiting, GetAnswerCount(peer));
+
+        // The others leave with the last one of their group.
+        slow.SetResult(0);
+        Assert.IsTrue(SpinWait.SpinUntil(() => GetAnswerCount(peer) == 2 * Groups, Expect.Limit));
+        Assert.HasCount(Groups - Waiting + Groups, peer.Received);
+        await peer.CloseAsync();
+    }
+
+    private static int GetAnswerCount(Peer peer) => peer.Received.Sum(static text => JsonDocument.Parse(text).RootElement.GetArrayLength());
 
     /// <summary>One-way calls do not count for <see cref="JsonRpcOptions.MaxCalls"/>, so only the bytes limit them. The memory for each one is not a part of this limit.</summary>
     [TestMethod]

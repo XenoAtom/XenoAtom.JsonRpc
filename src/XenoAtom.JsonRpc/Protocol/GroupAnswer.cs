@@ -29,11 +29,11 @@ internal sealed class GroupAnswer(JsonRpcConnection connection)
         connection.BytesInGroups += answer.HeldBytes;
     }
 
-    /// <summary>Takes the answers that wait when the next one does not fit into their message.</summary>
+    /// <summary>Takes the answers that wait when the next one does not fit into the same message.</summary>
     /// <returns><see langword="false"/> when it fits, or when none waits.</returns>
     internal bool TryTakeFull(in MessageBuffer next, out MessageBuffer message)
     {
-        var fits = _length + GetLength(next) <= connection.Options.MaxMessageBytes && (next.Attachments is not { } attachments || _attachmentCount + attachments.Count <= _maxAttachments) && connection.HasRoomFor(next);
+        var fits = _length + GetLength(next) <= connection.Options.MaxMessageBytes && (next.Attachments is not { } attachments || _attachmentCount + attachments.Count <= _maxAttachments);
         message = default;
         return !fits && TryTake(out message);
     }
