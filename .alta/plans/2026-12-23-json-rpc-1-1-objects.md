@@ -1,6 +1,6 @@
 ---
 title: "XenoAtom.JsonRpc 1.1: objects with a connection of their own"
-status: in-progress
+status: done
 created: 2026-12-23
 summary: A method of a contract can return an object. The caller gets a generated client for it, and both sides talk over a connection that exists only for this object. Melody's display service returns its surfaces this way (plan 11 of the services of Melody).
 ---
