@@ -383,11 +383,11 @@ public sealed partial class JsonRpcConnection
         }
 
         if (!isExpected) group.Expect();
-        group.Add(answer, id: null);
+        group.Add(answer);
     }
 
     /// <summary>Forgets a call whose method has ended, and sends its answer.</summary>
-    internal void EndServiceCall(JsonRpcCall call, MessageBuffer? answer, bool isError)
+    internal void EndServiceCall(JsonRpcCall call, MessageBuffer? answer)
     {
         bool isSender = false, isDropped = false, isLast;
         lock (_gate)
@@ -416,11 +416,7 @@ public sealed partial class JsonRpcConnection
 
         if (isDropped) answer.GetValueOrDefault().Release();
         else if (isSender) Send(new OutgoingMessage(answer.GetValueOrDefault()));
-        else if (call.Group is not null && answer is { } part && !call.Group.Add(part, isError ? null : call.Id))
-        {
-            // The other side does not learn of the stream, or lost these values.
-            call.Stream?.End();
-        }
+        else if (answer is { } part) call.Group?.Add(part);
         if (isLast) CompleteWhenDone();
     }
 

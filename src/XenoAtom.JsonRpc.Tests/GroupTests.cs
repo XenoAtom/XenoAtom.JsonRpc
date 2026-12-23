@@ -248,51 +248,114 @@ public sealed class GroupTests
         Assert.HasCount(1, failures);
     }
 
+    // The limit is 1024 bytes. A length is the one of the answer alone, and 0 is a call of an unknown method.
     [TestMethod]
-    public async Task ResultThatDoesNotFitIsExhausted()
+    [DataRow("500,521", "[1,2]", DisplayName = "Exactly full")]
+    [DataRow("500,522", "[1] [2]", DisplayName = "One byte more")]
+    [DataRow("300,300,300,300,300", "[1,2,3] [4,5]")]
+    [DataRow("1022", "[1]", DisplayName = "One answer that just fits with its brackets")]
+    [DataRow("1023", "1", DisplayName = "One answer that only fits without its brackets")]
+    [DataRow("1024,100,1024,1024,100", "1 [2] 3 4 [5]", DisplayName = "Results that are as large as a message")]
+    [DataRow("100,1025,100", "[1,2!,3]", DisplayName = "Only a result that does not work alone is an error")]
+    [DataRow("1024,0,900,0", "1 [2!,3] [4!]", DisplayName = "Errors")]
+    public async Task AnswersThatDoNotFitLeaveInFurtherMessages(string lengths, string expected)
     {
-        var (_, peer) = Peer.Connect(new JsonRpcOptions { MaxMessageBytes = 1024 }, new StreamService { Texts = static _ => TextAsync() });
-        await peer.SendAsync("[" + string.Join(',', Enumerable.Range(1, 8).Select(i => $$$"""{"jsonrpc":"2.0","id":{{{i}}},"method":"test.stream/texts"}""")) + "]");
+        const int Limit = 1024;
+        var emptyLength = """{"jsonrpc":"2.0","id":1,"result":""}""".Length;
+        var sizes = lengths.Split(',').Select(length => int.Parse(length) - emptyLength).ToArray();
+        var (_, peer) = Peer.Connect(new JsonRpcOptions { MaxMessageBytes = Limit }, new LargeService());
+        await peer.SendAsync("[" + string.Join(',', sizes.Select((size, i) => $$$"""{"jsonrpc":"2.0","id":{{{i + 1}}},"method":"test.large/{{{(size < 0 ? "none" : "get")}}}","params":[{{{size}}}]}""")) + "]");
 
-        // The first one has space. The errors of the others come too, if necessary in a further message, where a result can have space again.
-        var answers = new Dictionary<int, JsonElement>();
-        while (peer.Received.TryDequeue(out var text))
+        var messages = peer.Received.Select(text =>
         {
-            Assert.IsLessThanOrEqualTo(1024, text.Length);
-            foreach (var answer in JsonDocument.Parse(text).RootElement.EnumerateArray()) answers.Add(answer.GetProperty("id").GetInt32(), answer);
-        }
-        Assert.HasCount(8, answers);
-        Assert.IsTrue(answers[1].TryGetProperty("result", out _));
-        var codes = answers.Values.Where(static answer => answer.TryGetProperty("error", out _)).Select(static answer => answer.GetProperty("error").GetProperty("code").GetInt32()).ToArray();
-        Assert.IsGreaterThan(3, codes.Length);
-        Assert.IsTrue(codes.All(static code => code == JsonRpcErrorCodes.Exhausted));
+            Assert.IsLessThanOrEqualTo(Limit, text.Length);
+            var message = JsonDocument.Parse(text).RootElement;
+            return message.ValueKind == JsonValueKind.Array ? $"[{string.Join(',', message.EnumerateArray().Select(Describe))}]" : Describe(message);
+        });
+        Assert.AreEqual(expected, string.Join(' ', messages));
 
-        static async IAsyncEnumerable<string> TextAsync()
+        string Describe(JsonElement answer)
         {
-            yield return new string('a', 700);
-            await Task.CompletedTask;
+            var id = answer.GetProperty("id").GetInt32();
+            if (!answer.TryGetProperty("result", out var result)) return $"{id}!";
+            Assert.AreEqual(sizes[id - 1], result.GetString()!.Length);
+            return $"{id}";
         }
     }
 
     [TestMethod]
-    public async Task StreamWhoseFirstAnswerDoesNotFitIsStopped()
+    [Timeout(60_000)]
+    public async Task LargeAnswersOfManyMethodsArriveOnce()
     {
-        var streams = new ConcurrentQueue<TestStream<string>>();
-        var (_, peer) = Peer.Connect(new JsonRpcOptions { MaxMessageBytes = 1024 }, new StreamService
+        // Two values never fit into one answer, so each stream is opened in a group and goes on alone.
+        var pair = new StreamPair(new StreamService { Texts = static _ => TextsAsync() }, new JsonRpcOptions { MaxMessageBytes = 1024 });
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(thread => Task.Run(async () =>
         {
-            Texts = _ =>
+            var random = new Random(thread);
+            for (var i = 0; i < 300; i++)
             {
-                var stream = new TestStream<string>();
-                stream.Send(new string('a', 700));
-                streams.Enqueue(stream);
-                return stream;
-            },
-        });
-        await peer.SendAsync("""[{"jsonrpc":"2.0","id":1,"method":"test.stream/texts"},{"jsonrpc":"2.0","id":2,"method":"test.stream/texts"}]""");
-        StringAssert.Contains(peer.Take(), "-32013");
-        await streams.Last().Disposed.Task.WaitAsync(Expect.Limit);
-        Assert.AreEqual(0, streams.First().DisposeCount);
-        foreach (var stream in streams) Assert.IsNull(stream.Error);
+                var streams = Enumerable.Range(0, random.Next(1, 8)).Select(_ => pair.Client.TextsAsync(default).GetAsyncEnumerator()).ToArray();
+                Task<bool>[] moves;
+                using (JsonRpcGroup.Begin()) moves = [.. streams.Select(static stream => stream.MoveNextAsync().AsTask())];
+                for (var s = 0; s < streams.Length; s++)
+                {
+                    Assert.IsTrue(await moves[s].WaitAsync(Expect.Limit));
+                    Assert.AreEqual(600, streams[s].Current.Length);
+                    Assert.IsTrue(await streams[s].MoveNextAsync().AsTask().WaitAsync(Expect.Limit));
+                    Assert.AreEqual(601, streams[s].Current.Length);
+                    Assert.IsFalse(await streams[s].MoveNextAsync().AsTask().WaitAsync(Expect.Limit));
+                }
+            }
+        })));
+
+        static async IAsyncEnumerable<string> TextsAsync()
+        {
+            await Task.Yield();
+            yield return new string('a', 600);
+            yield return new string('b', 601);
+        }
+    }
+
+    [TestMethod]
+    public async Task AttachmentsThatDoNotFitLeaveInFurtherMessages()
+    {
+        var all = new Handles();
+        var (one, two) = JsonRpcMemoryTransport.CreatePair(4, static handle => ((Handle)handle).Copy());
+        var answers = new ConcurrentQueue<string>();
+        var connection = new JsonRpcConnection(new SendTransport(one, (message, send) =>
+        {
+            Assert.IsLessThanOrEqualTo(1, message.Attachments.Count);
+            answers.Enqueue(Encoding.UTF8.GetString(message.Json.Span));
+            return send();
+        }) { MaxAttachments = 1 });
+        connection.Serve<IFiles>(new FileService(all) { Open = (name, _) => Task.FromResult(new[] { all.Create(name + "/file") }) });
+        connection.Start();
+        var clientConnection = new JsonRpcConnection(two);
+        clientConnection.Start();
+        var client = clientConnection.GetClient<IFiles>();
+        using (var a = all.Create("a"))
+        using (var b = all.Create("b"))
+        {
+            Task<Handle[]> first, second;
+            Task ping;
+            using (JsonRpcGroup.Begin())
+            {
+                first = client.OpenAsync(a, default);
+                ping = client.PingAsync(default);
+                second = client.OpenAsync(b, default);
+            }
+            foreach (var (call, name) in new[] { (first, "a/file"), (second, "b/file") })
+            {
+                using var file = (await call.WaitAsync(Expect.Limit)).Single();
+                Assert.AreEqual(name, file.Name);
+            }
+            await ping.WaitAsync(Expect.Limit);
+        }
+        Assert.AreEqual("""
+            [{"jsonrpc":"2.0","id":1,"result":[{"$fd":0}],"attachments":1},{"jsonrpc":"2.0","id":2,"result":null}] [{"jsonrpc":"2.0","id":3,"result":[{"$fd":0}],"attachments":1}]
+            """, string.Join(' ', answers));
+        await clientConnection.CloseAsync();
+        all.AssertDisposedOnce();
     }
 
     [TestMethod]
@@ -601,15 +664,6 @@ public sealed class GroupTests
             StringAssert.Contains(messages[0], """{"first":{"$fd":0},"second":{"$fd":1}},"attachments":2},""");
             StringAssert.Contains(messages[0], """{"folder":{"$fd":0}},"attachments":1},""");
             StringAssert.Contains(messages[1], """{"jsonrpc":"2.0","id":3,"result":[{"$fd":0},{"$fd":1}],"attachments":2}""");
-
-            // Three results with two each are too many for the transport.
-            Task<Handle[]>[] calls;
-            using (JsonRpcGroup.Begin()) calls = [.. Enumerable.Range(0, 3).Select(_ => client.OpenAsync(a, default))];
-            foreach (var call in calls[..2])
-            {
-                foreach (var file in await call.WaitAsync(Expect.Limit)) file.Dispose();
-            }
-            await Expect.ErrorAsync(JsonRpcErrorCodes.Exhausted, calls[2]);
 
             // What belongs to no part, to a broken part or to a part after the limit.
             foreach (var json in new[]

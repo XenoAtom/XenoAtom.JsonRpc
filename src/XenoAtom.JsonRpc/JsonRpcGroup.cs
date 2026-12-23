@@ -8,7 +8,8 @@ namespace XenoAtom.JsonRpc;
 /// Sends several calls in one message: the calls that this thread makes between <see cref="Begin"/> and <see cref="Dispose"/>, one message for each connection.
 /// </summary>
 /// <remarks>
-/// <para>The service starts the calls in their order, before it reads another message, and sends all answers together. A group is an envelope and not a transaction: when the third call fails, the first two have happened.</para>
+/// <para>The service starts the calls in their order, before it reads another message, and sends the answers together, in as many messages as their size needs. A group is an envelope and not a transaction: when the third call fails, the first two have happened.</para>
+/// <para>Put only calls together that end soon. The answers wait for the slowest call, also beyond the deadlines of the others.</para>
 /// <para>A call that does not fit fails when it is made: see <see cref="JsonRpcOptions.MaxGroupCalls"/> and <see cref="JsonRpcOptions.MaxMessageBytes"/>. One that is cancelled before the end of the block is not sent.</para>
 /// <para>A stream that is enumerated in the block is opened with the group. Asking for its next values is never part of a group, because the other answers would wait for them.</para>
 /// <para>The calls leave with <see cref="Dispose"/>, so an <c>await</c> inside of the block would wait for ever. It does not compile, because a <see langword="ref"/> struct cannot be alive there. With runtime async, the compiler of SDK 11.0.101 misses this error: then <see cref="Dispose"/> throws, and the calls fail with <see cref="JsonRpcErrorCodes.WrongState"/>.</para>

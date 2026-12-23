@@ -6,13 +6,14 @@ namespace XenoAtom.JsonRpc;
 
 /// <summary>
 /// The answers to a group of calls. They are sent together when the last method has ended, in the order in which the methods ended.
+/// Those that do not fit into one message are sent in several, so a call that works alone also works in a group.
 /// </summary>
 internal sealed class GroupAnswer(JsonRpcConnection connection)
 {
     private readonly Lock _gate = new();
-    private List<MessageBuffer> _answers = [];
-    private int _length = 2;
     private readonly int _maxAttachments = connection.TransportMaxAttachments;
+    private List<MessageBuffer> _answers = [];
+    private int _length = 1;
     private int _attachmentCount;
 
     /// <summary>The calls that have no answer yet, and one for reading the group.</summary>
@@ -32,38 +33,21 @@ internal sealed class GroupAnswer(JsonRpcConnection connection)
         Send(ready);
     }
 
-    /// <summary>Adds an answer that was expected.</summary>
-    /// <param name="answer">The answer to one call.</param>
-    /// <param name="id">The id of the call, or <see langword="null"/> when the answer is an error, which always has space.</param>
-    /// <returns><see langword="false"/> when the answer did not fit. The caller gets the error <see cref="JsonRpcErrorCodes.Exhausted"/> then.</returns>
-    internal bool Add(MessageBuffer answer, RequestId? id)
+    /// <summary>Adds an answer that was expected. When it does not fit, the answers that wait leave before it.</summary>
+    /// <param name="answer">The answer to one call. It fits into a message of its own.</param>
+    internal void Add(MessageBuffer answer)
     {
-        MessageBuffer? refused = null;
-        List<MessageBuffer>? full = null;
-        List<MessageBuffer>? ready;
+        List<MessageBuffer>? full, ready;
         lock (_gate)
         {
-            if (!Fits(answer))
-            {
-                if (id is not null)
-                {
-                    refused = answer;
-                    answer = connection.WriteError(id, new JsonRpcException(JsonRpcErrorCodes.Exhausted, "The answer of the group has no more space for this result"));
-                }
-
-                // The errors always arrive, if necessary in a second message.
-                if (!Fits(answer)) full = Take();
-            }
-
+            full = Fits(answer) ? null : Take();
             _answers.Add(answer);
             _length += GetLength(answer);
             _attachmentCount += answer.Attachments?.Count ?? 0;
             ready = --_openCount == 0 ? Take() : null;
         }
-        refused?.Release();
         Send(full);
         Send(ready);
-        return refused is null;
     }
 
     /// <summary>Sends the answers that are there. The connection closes, and the other methods are cancelled.</summary>
@@ -77,6 +61,7 @@ internal sealed class GroupAnswer(JsonRpcConnection connection)
     private bool Fits(in MessageBuffer answer)
         => _length + GetLength(answer) <= connection.Options.MaxMessageBytes && (answer.Attachments is not { } attachments || _attachmentCount + attachments.Count <= _maxAttachments);
 
+    /// <summary>Gets the space of an answer in the array, with the comma or the bracket after it.</summary>
     private static int GetLength(in MessageBuffer answer) => answer.Length + 1 + (answer.Attachments is null ? 0 : MessageWriter.MaxAttachmentsMember);
 
     private List<MessageBuffer>? Take()
@@ -84,7 +69,7 @@ internal sealed class GroupAnswer(JsonRpcConnection connection)
         if (_answers.Count == 0) return null;
         var answers = _answers;
         _answers = [];
-        _length = 2;
+        _length = 1;
         _attachmentCount = 0;
         return answers;
     }
@@ -92,6 +77,13 @@ internal sealed class GroupAnswer(JsonRpcConnection connection)
     private void Send(List<MessageBuffer>? answers)
     {
         if (answers is null) return;
+        if (answers.Count == 1 && 1 + GetLength(answers[0]) > connection.Options.MaxMessageBytes)
+        {
+            // It has only space without the array around it.
+            connection.Post(answers[0]);
+            return;
+        }
+
         var group = MessageWriter.WriteGroup(answers, connection);
         foreach (var answer in answers) answer.ReleaseBuffer();
         connection.Post(group);

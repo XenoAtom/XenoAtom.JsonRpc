@@ -234,7 +234,7 @@ public sealed class JsonRpcCall
 
         if (HasId)
         {
-            End(error, TryAnswer() ? _connection.WriteError(_id, error) : null, isError: true);
+            End(error, TryAnswer() ? _connection.WriteError(_id, error) : null);
         }
         else
         {
@@ -370,10 +370,10 @@ public sealed class JsonRpcCall
     /// <summary>Claims the right to answer, so that the caller gets exactly one answer.</summary>
     private bool TryAnswer() => !Interlocked.Exchange(ref _isAnswered, true);
 
-    private void End(JsonRpcException? error, MessageBuffer? answer, bool isError = false)
+    private void End(JsonRpcException? error, MessageBuffer? answer)
     {
         if (_activity is not null) Tracing.Stop(_activity, error);
-        _connection.EndServiceCall(this, answer, isError);
+        _connection.EndServiceCall(this, answer);
     }
 
     private int FindParameter(ref Utf8JsonReader json, byte[][] names)
