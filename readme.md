@@ -18,7 +18,8 @@ A source generator writes the code. There is no reflection, and it works with Na
 - **Reconnection**: a call that has certainly not run goes to the next connection by itself
 - **Permissions**: a method names the permission that it needs, and the service decides who has it
 - **Groups**: several calls in one message
-- **Attachments**: objects that cannot be JSON, such as file descriptors, when the transport can carry them
+- **Attachments**: things that cannot be JSON, such as file descriptors, when the transport can carry them
+- **Objects**: a method can return an object that stays in the service, with a connection of its own
 - **A public description**: an [OpenRPC](https://spec.open-rpc.org/) document for each contract, and an error of the build when a change would break existing clients
 - **Transports**: WebSocket, streams and pipes, memory, or one of your own
 - **Tracing** with `System.Diagnostics.Activity`
@@ -138,8 +139,8 @@ For two processes or two computers, only the transport is another one: see [Tran
 
 | Page | Content |
 | :--- | :--- |
-| [Contracts](doc/contracts.md) | Attributes, allowed types, attachments, versions, and the errors `JRPC001` to `JRPC010` |
-| [Connections](doc/connections.md) | Life of a connection, errors, deadlines, cancellation, reconnection, permissions, streams, groups, threads, tracing and limits |
+| [Contracts](doc/contracts.md) | Attributes, allowed types, attachments, objects, versions, and the errors `JRPC001` to `JRPC011` |
+| [Connections](doc/connections.md) | Life of a connection, errors, deadlines, cancellation, reconnection, permissions, streams, objects, groups, threads, tracing and limits |
 | [Transports](doc/transports.md) | WebSocket, streams and pipes, memory, and how to write your own |
 | [Contract files](doc/contract-files.md) | Descriptions, publishing, compatible changes, `rpc.discover`, and calls without the interface |
 | [Messages](doc/messages.md) | What is on the wire, for the other side in another language |

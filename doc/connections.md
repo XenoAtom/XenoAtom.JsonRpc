@@ -95,7 +95,7 @@ Use codes from 1 for the errors of your contract, or one of `JsonRpcErrorCodes`:
 | `DeadlineExceeded` | -32012 | The call took longer than its deadline |
 | `Exhausted` | -32013 | A [limit](#limits) was reached |
 | `NotFound` | -32014 | Something that the caller named does not exist. Only your service throws it. |
-| `WrongState` | -32015 | The call is not possible now. Your service throws it, and also a [group](#groups) with a mistake. |
+| `WrongState` | -32015 | The call is not possible now. Your service throws it. So does a [group](#groups) with a mistake, and a call that returns an [object](#objects) without `OpenObject`. |
 | `Cancelled` | -32800 | The service ended the call as cancelled |
 
 Errors come through the task of the call, also when the call was never sent. Only an argument that cannot be written, such as null or an enum value that does not exist, throws at once.
@@ -283,6 +283,75 @@ public async IAsyncEnumerable<int> WatchCountAsync([EnumeratorCancellation] Canc
 > [!IMPORTANT]
 > Give a value at the start of each `[Idempotent]` stream. The stream can change its connection only once until the next value arrives. One that gives no value at its start fails with `Unavailable` when a second connection ends.
 
+## Objects
+
+A method can return an [object](contracts.md#objects) that stays in the service. Each one has a connection of its own, and the service returns a new instance for each call:
+
+```csharp
+public sealed class Library : ILibrary
+{
+    public Task<IBook> OpenAsync(string title, CancellationToken cancellationToken) => Task.FromResult<IBook>(new Book(title));
+}
+
+public sealed class Book(string title) : IBook
+{
+    private int _bookmark;
+
+    public Task<string> ReadPageAsync(int number, CancellationToken cancellationToken) => Task.FromResult($"Page {number} of {title}");
+
+    public Task SetBookmarkAsync(int page, CancellationToken cancellationToken)
+    {
+        _bookmark = page;
+        return Task.CompletedTask;
+    }
+
+    // Called once, when nobody uses the book any more
+    public ValueTask DisposeAsync()
+    {
+        Console.WriteLine($"Closed at page {_bookmark}");
+        return default;
+    }
+}
+```
+
+Each side needs a setting for it:
+
+```csharp
+var (one, two) = JsonRpcMemoryTransport.CreatePair(1, static attachment => attachment);
+
+await using var server = new JsonRpcConnection(one, new JsonRpcOptions
+{
+    CreateObjectPair = static () => JsonRpcMemoryTransport.CreateObjectPair(1, static attachment => attachment),
+});
+server.Serve<ILibrary>(new Library());
+server.Start();
+
+await using var connection = new JsonRpcConnection(two, new JsonRpcOptions { OpenObject = JsonRpcMemoryTransport.OpenObject });
+connection.Start();
+ILibrary library = connection.GetClient<ILibrary>();
+```
+
+- **`CreateObjectPair`** makes a new connection: a transport for this side, and its other end, which leaves as an attachment of the answer. Without it, the method does not exist for the caller, and the call fails with `MethodNotFound`.
+- **`OpenObject`** makes a transport of the end that arrives. Without it, the call fails with `WrongState` and is not sent.
+- **The transport between both sides must carry attachments.** The WebSocket and the stream transport cannot. [Your own transport](transports.md#objects) can use a pair of sockets.
+
+### The end of an object
+
+The library calls `DisposeAsync` of the instance exactly once, after its last method has ended. This happens:
+
+- when the caller has disposed its client, or its process has ended,
+- when the connection that created the object ends, with the same reason,
+- when a method of the object closes its connection with `JsonRpcConnection.Current!.CloseAsync(reason)`,
+- when nobody gets the object, because the call was cancelled or the answer could not be sent.
+
+`DisposeAsync` of the client does not wait for the one of the instance. After the end, all calls of this client fail with `Unavailable`, or with the reason. They never go to another connection. So after a service has started again, ask it for a new object.
+
+### The connection of an object
+
+- **It has the options of the connection that created it,** also `State`, `Authorize` and `Context`. The limits count for each connection alone, only `MaxObjects` counts for all together.
+- **It is not in order with the others:** a call to the library can overtake an earlier one to the book. When the order matters, wait for the first call.
+- **In a method of the object,** `JsonRpcConnection.Current` is this connection.
+
 ## Groups
 
 A group sends several calls in one message:
@@ -346,6 +415,7 @@ These are properties of `JsonRpcOptions`. The options cannot change after they a
 | `MaxQueuedBytes` | 1 MiB | For calls that wait to be sent: a new one fails with `Exhausted`. For answers: no message is read until the other side has read enough of them. When this takes longer than `Deadline`, the connection ends with `Exhausted`. |
 | `MaxCalls` | 256 | In each direction. Further calls fail with `Exhausted`. |
 | `MaxStreams` | 64 | How many streams the other side can have open. Further ones fail with `Exhausted`. |
+| `MaxObjects` | 64 | How many [objects](#objects) the services of a connection can have, with those that objects return. An object counts until its `DisposeAsync` has ended. Further calls fail with `Exhausted`. |
 | `MaxGroupCalls` | 64 | A call that does not fit into the group fails with `Exhausted` |
 | `MaxDepth` | 32 | How deep objects and arrays can be nested. A deeper message fails with `InvalidRequest`. |
 

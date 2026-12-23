@@ -76,6 +76,8 @@ A type that is used in both directions must follow both columns.
 | `MaxAttachments` higher | Breaks when an answer of an existing method can now have more attachments than before, because an older client refuses it. This is so for a type with more of them than the old maximum, for a list of them, and for each stream with attachments. Otherwise compatible |
 | `MaxAttachments` lower | Breaks |
 
+The methods of an [object](contracts.md#objects) count as those of the contract. A new name of the object breaks clients, because all its methods have this name.
+
 "Compatible" still needs a higher `Minor`. Changes of the documentation, or of the order of methods, members and enum values, need nothing. A new parameter must be the last one before the `CancellationToken`, otherwise it moves the others.
 
 > [!NOTE]
@@ -119,6 +121,7 @@ OpenRPC has no words for some things. They are in members that begin with `x-`:
 | `x-default` | Parameter | A default value that JSON cannot express, such as `NaN` |
 | `x-max-attachments` | `info` | `MaxAttachments` |
 | `x-attachment` | Schema | The value is an attachment |
+| `x-object` | Schema or method | The name of an [object](messages.md#objects), such as `sample.library/book`. The value is this object, or the method is called on its connection. |
 | `x-flags` | Schema | The names of an enum with `[Flags]` |
 | `x-enum-descriptions` | Schema | The documentation of the values of an enum |
 | `x-omitted` | Schema | The members that an answer leaves out for some values |
@@ -168,4 +171,4 @@ The description tells how to call a method:
 > [!WARNING]
 > `CallAsync` on a method with `x-stream` returns only the first answer, such as `{"token":1,"values":[1]}`. The stream stays open on the service until the connection ends, and counts for its `MaxStreams`. Use `StreamAsync`.
 
-The rules of [Connections](connections.md) are the same as for a generated client. Attachments are not possible.
+The rules of [Connections](connections.md) are the same as for a generated client. Attachments and [objects](connections.md#objects) are not possible: a call whose answer has one fails with `InternalError`, and it is disposed.

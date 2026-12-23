@@ -128,6 +128,8 @@ There is no thread and no queue: the other side reads a message on the thread th
 
 The other overload of `CreatePair` carries [attachments](contracts.md#attachments). It gets a function that copies them, as a socket does with a file descriptor.
 
+`CreateObjectPair` and `OpenObject` are the two settings for [objects](connections.md#objects).
+
 ## Your own transport
 
 Implement `IJsonRpcTransport`: `SendAsync`, `ReceiveAsync` and `DisposeAsync`. [JsonRpcStreamTransport.cs](../src/XenoAtom.JsonRpc/Transports/JsonRpcStreamTransport.cs) is an example.
@@ -150,3 +152,12 @@ Implement `IJsonRpcTransport`: `SendAsync`, `ReceiveAsync` and `DisposeAsync`. [
 The connection reads on where the task of `ReceiveAsync` ends. So the transport decides on which thread the methods of a service start, except with `JsonRpcOptions.Context`.
 
 **Attachments:** `MaxAttachments` tells how many one message can carry. `SendAsync` copies them before it returns, or takes a hold of their handles. `MaxAttachments` of a contract counts for each call and each answer, but a [group](connections.md#groups) has those of all its calls in one message.
+
+### Objects
+
+[Objects](connections.md#objects) need a connection of their own. When the transport carries attachments, two functions in the `JsonRpcOptions` are enough:
+
+- **`CreateObjectPair`**, on the side of the service, makes a connection, for example a pair of connected sockets. It returns a transport for the first one, and the second one as an attachment.
+- **`OpenObject`**, on the side of the caller, gets the attachment that has arrived, and returns a transport that owns it.
+
+When the attachment is disposed and nobody has opened it, `ReceiveAsync` of the first transport must return `null`. A pair of sockets does this by itself, as soon as no process has the second one open any more. That is how the service learns that nobody wants the object.

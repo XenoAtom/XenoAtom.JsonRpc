@@ -64,7 +64,7 @@ public sealed partial class NotesJson : JsonSerializerContext;
 
 - It is `public` or `internal`, as are the types around it. It is not generic and has no base interface.
 - It has only methods. A property or an event is an error.
-- A method returns `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>`, or `IAsyncEnumerable<T>` for a [stream](connections.md#streams).
+- A method returns `Task`, `Task<T>`, `ValueTask`, `ValueTask<T>`, or `IAsyncEnumerable<T>` for a [stream](connections.md#streams). The result can be data, or an [object](#objects) that stays in the service.
 - The last parameter is a `CancellationToken`. Before it, there are at most 32 others, without `ref`, `out` or `in`.
 - A parameter with a default value is optional. C# then asks for a default value of the `CancellationToken` too, as in `AddAsync` above.
 - Two methods cannot have the same name, also with other parameters.
@@ -78,6 +78,7 @@ public sealed partial class NotesJson : JsonSerializerContext;
 | `[Deadline(seconds)]` | Method | How long a call can take, instead of the [default of the connection](connections.md#deadlines-and-cancellation) |
 | `[OneWay]` | Method | A notification. There is no answer, so the caller never learns of an error. The task ends when the message is sent. The method returns `Task` or `ValueTask`. |
 | `[Idempotent]` | Method | Calling it twice does the same as calling it once. So the call can be [sent again](connections.md#when-a-connection-ends) when its connection has ended. |
+| `[JsonRpcObject]` | Interface | A method can return it as an [object](#objects) with a connection of its own |
 | `[JsonRpcAttachment(type, converter)]` | Assembly | Makes a type an [attachment](#attachments) |
 
 `[JsonRpcContract]` has these properties:
@@ -96,7 +97,7 @@ The other side sees the method without `Async`, in camelCase, after the name of 
 
 ### Attributes of your own
 
-You can derive from `[JsonRpcContract]` and `[JsonRpcPermission]`:
+You can derive from `[JsonRpcContract]`, `[JsonRpcPermission]` and `[JsonRpcObject]`:
 
 ```csharp
 [AttributeUsage(AttributeTargets.Interface)]
@@ -124,6 +125,7 @@ The generator does not run your constructor. It takes the arguments of the param
 | Abstract classes and interfaces with `[JsonDerivedType]` | See [Derived types](#derived-types) |
 | `T?` of all of these | |
 | [Attachments](#attachments) | Only with `MaxAttachments` |
+| [Objects](#objects) | Only as the result of a method, and with `MaxAttachments` |
 
 Not possible are `object`, tuples, unions, other types of .NET, other generic types, and a type that contains itself. [Messages](messages.md#values) shows the JSON of each type.
 
@@ -244,6 +246,45 @@ The converter throws when the object cannot be sent, for example because it is d
 > [!IMPORTANT]
 > `MaxAttachments` of a contract counts for each call and each answer. A [group](connections.md#groups) puts the attachments of all its calls into one message, so a transport that carries groups must allow more. Otherwise the calls that do not fit fail with `Exhausted`.
 
+## Objects
+
+A method can return an object that stays in the service, such as an open book. The caller gets a client for this one instance. The type is an interface with a `[JsonRpcObject]`:
+
+```csharp
+[JsonRpcContract("sample.library", 1, MaxAttachments = 1)]
+public interface ILibrary
+{
+    /// <summary>Opens a book.</summary>
+    Task<IBook> OpenAsync(string title, CancellationToken cancellationToken);
+}
+
+/// <summary>An open book.</summary>
+[JsonRpcObject]
+public interface IBook : IAsyncDisposable
+{
+    Task<string> ReadPageAsync(int number, CancellationToken cancellationToken);
+
+    [OneWay]
+    Task SetBookmarkAsync(int page, CancellationToken cancellationToken);
+}
+```
+
+```csharp
+await using IBook book = await library.OpenAsync("Momo", default);
+await book.SetBookmarkAsync(5, default);
+Console.WriteLine(await book.ReadPageAsync(5, default));
+```
+
+Each object has a connection of its own, so a busy one does not hold back the others. [Connections](connections.md#objects) shows the service, the settings of both sides, and when an object ends.
+
+- **The interface** is `public` or `internal` and not generic. Its only base is `IAsyncDisposable`.
+- **Its methods** follow the rules of a contract and can have the same attributes. They can return further objects.
+- **It belongs to the contract that returns it,** and shares its JSON context, version and `MaxAttachments`. Also a permission is one of the contract: `[JsonRpcPermission("write")]` in `IBook` means `sample.library/write`.
+- **`MaxAttachments` is at least 1,** because the connection arrives as an attachment.
+- **Only a method can return it,** as `Task<T>` or `ValueTask<T>`, also with `T?`. It cannot be a parameter, a value of a stream, or a part of another type.
+
+The other side sees `ReadPageAsync` as `sample.library/book.readPage`. The name of the object is that of the interface without its `I`, in camelCase.
+
 ## Versions
 
 A new major version is another contract. Both can be in a project, and one connection can serve both:
@@ -284,5 +325,6 @@ The permission belongs to the contract and not to its version. It is `sample.doo
 | `JRPC008` | The context has settings that a contract cannot have | See [The JSON context](#the-json-context) |
 | `JRPC009` | An attachment in a contract with `MaxAttachments = 0`, or a converter that is not valid | Set `MaxAttachments` |
 | `JRPC010` | A `[OneWay]` method has a result | Return `Task` or `ValueTask` |
+| `JRPC011` | An interface with `[JsonRpcObject]` is not valid, or is used where it cannot be. The message says why. | See [Objects](#objects) |
 
 The codes from `JRPC101` on are about [published contracts](contract-files.md#errors-of-the-build).

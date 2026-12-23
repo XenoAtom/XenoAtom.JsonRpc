@@ -8,6 +8,7 @@ JSON-RPC is a small standard for calls between programs. The caller sends a JSON
 | Service | An object that implements the interface and does the work |
 | Client | A generated object that implements the same interface and sends each call to the service |
 | Connection | A `JsonRpcConnection`. There is one on each side, and each can have services and clients. |
+| Object | An instance that a method of the service has returned. It stays in the service, and has a connection of its own. |
 | Transport | What carries the messages between two connections, for example a WebSocket |
 
 ## Pages

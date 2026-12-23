@@ -118,6 +118,24 @@ What the JSON of an attachment looks like is a matter of its [converter](contrac
 
 In a group, each call or answer with attachments has their number in the member `attachments`. The positions begin at 0 in each of them. The first part takes the first ones of the list, and so on. Outside of a group, this member is not allowed.
 
+## Objects
+
+When a method returns an [object](contracts.md#objects), the result has the position of an attachment. This attachment is the other end of a new connection:
+
+```text
+--> {"jsonrpc":"2.0","id":1,"method":"sample.library/open","params":{"title":"Momo"}}
+<-- {"jsonrpc":"2.0","id":1,"result":{"$object":0}}
+```
+
+The methods of the object are called on the new connection. Between `/` and the name of the method, they have the name of the object and a point:
+
+```text
+--> {"jsonrpc":"2.0","id":1,"method":"sample.library/book.readPage","params":{"number":5}}
+<-- {"jsonrpc":"2.0","id":1,"result":"Page 5 of Momo"}
+```
+
+Everything on this page is also true for this connection, and its ids begin anew. Close it to end the object. When you do not want the object, dispose the attachment.
+
 ## Closing
 
 A side that closes the connection first sends `$/closed`:
