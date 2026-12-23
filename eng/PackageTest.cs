@@ -33,7 +33,7 @@ try
 
     if (!new PackPart(root, frameworks).Execute()) return 1;
 
-    Part[] parts = [new ServicePart(root, frameworks), new RemovedContractPart(root, frameworks), new WebPart(root, frameworks)];
+    Part[] parts = [new ServicePart(root, frameworks), new RemovedContractPart(root, frameworks), new WebPart(root, frameworks), new ReferencePart(root, frameworks)];
     var results = await Task.WhenAll(parts.Select(static part => Task.Factory.StartNew(part.Execute, TaskCreationOptions.LongRunning)));
     var hasPassed = results.All(static result => result);
     Console.WriteLine($"{(hasPassed ? "Passed" : "FAILED")} in {watch.Elapsed.TotalSeconds:0} s");
@@ -202,6 +202,37 @@ internal sealed class WebPart(string root, string[] frameworks) : Part(root, fra
     }
 }
 
+internal sealed class ReferencePart(string root, string[] frameworks) : Part(root, frameworks, "Referenced project")
+{
+    protected override void Run()
+    {
+        // Alarm references Watch, which references My Service.
+        CreateProject();
+        var watch = AddProject("Watch", "../My Service/My Service.csproj");
+        var alarm = AddProject("Alarm", "../Watch/Watch.csproj");
+
+        BuildIn(Path.Combine(Folder, "Alarm"), true, "-p:UpdateContracts=true");
+        Check(File.Exists(alarm), "the contract of the project that is built is published");
+        Check(!File.Exists(watch) && !File.Exists(Published), "those of the projects that it references are not");
+
+        File.Delete(alarm);
+        File.WriteAllText(Path.Combine(Folder, "All.slnx"), """<Solution><Project Path="Alarm/Alarm.csproj" /><Project Path="Watch/Watch.csproj" /><Project Path="My Service/My Service.csproj" /></Solution>""");
+        BuildIn(Folder, true, "-p:UpdateContracts=true");
+        Check(File.Exists(alarm) && File.Exists(watch) && File.Exists(Published), "a solution publishes the contracts of all its projects");
+    }
+
+    /// <summary>Adds a project with a contract, and gets the path of the published contract.</summary>
+    private string AddProject(string name, string reference)
+    {
+        var folder = Path.Combine(Folder, name);
+        var contract = $"sample.{name.ToLowerInvariant()}";
+        Directory.CreateDirectory(folder);
+        WriteProject(folder, $"""{PackageReference}<ProjectReference Include="{reference}" />""");
+        File.WriteAllText(Path.Combine(folder, $"I{name}.cs"), Contract.Replace("Clock", name).Replace("sample.clock", contract));
+        return Path.Combine(folder, "contracts", contract + ".openrpc.json");
+    }
+}
+
 /// <summary>A part of the test, with a project in a folder of its own.</summary>
 internal abstract class Part(string root, string[] frameworks, string name)
 {
@@ -223,6 +254,8 @@ internal abstract class Part(string root, string[] frameworks, string name)
         [JsonSerializable(typeof(ClockState))]
         public sealed partial class ClockJson : JsonSerializerContext;
         """;
+
+    protected const string PackageReference = """<PackageReference Include="XenoAtom.JsonRpc" Version="0.0.1-test" />""";
 
     private static readonly Lock s_console = new();
 
@@ -277,7 +310,7 @@ internal abstract class Part(string root, string[] frameworks, string name)
     protected void CreateProject()
     {
         Directory.CreateDirectory(Project);
-        WriteProject(Project, """<PackageReference Include="XenoAtom.JsonRpc" Version="0.0.1-test" />""");
+        WriteProject(Project, PackageReference);
         WriteContract(Contract);
     }
 

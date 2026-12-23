@@ -5,6 +5,7 @@
 
     Publish a contract:
     - A contract is published when the project contains contracts/<contract>.openrpc.json. `dotnet build -p:UpdateContracts=true` writes this file. Commit it.
+      This publishes the contracts of the project that is built, and not those of the projects that it references. For a solution, it publishes those of all its projects.
     - Before that, while a contract is in development, nothing is compared and everything can change.
     - From then on, a change that breaks programs is the error JRPC101, and each other change is JRPC102 until Minor is raised. Only text of the documentation needs nothing.
       Raise Minor once: further additions are free until UpdateContracts writes the file again, which is the next publication.
@@ -59,6 +60,20 @@
     </PropertyGroup>
     <ItemGroup>
       <_JsonRpcInput Include="@(IntermediateAssembly->'%(FullPath)');$(JsonRpcBuildAssembly);$(_JsonRpcContractsFolder)\*.openrpc.json" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    MSBuild gives a property of the command line to the referenced projects too, which would publish contracts that are still in development. A solution gives it to all its projects on purpose:
+    there, a project without it would be built a second time at the same time. It runs after the SDK has added the references of the references.
+  -->
+  <Target Name="_KeepUpdateContractsInProject"
+          AfterTargets="IncludeTransitiveProjectReferences"
+          Condition="'$(UpdateContracts)' == 'true' and '$(BuildingSolutionFile)' != 'true'">
+    <ItemGroup>
+      <ProjectReference>
+        <GlobalPropertiesToRemove>%(ProjectReference.GlobalPropertiesToRemove);UpdateContracts</GlobalPropertiesToRemove>
+      </ProjectReference>
     </ItemGroup>
   </Target>
 
