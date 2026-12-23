@@ -10,6 +10,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\XenoAtom.JsonRpc.Tests\Helpers\TransportPair.cs" Link="TransportPair.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\XenoAtom.JsonRpc\XenoAtom.JsonRpc.csproj" />
     <ProjectReference Include="..\XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
