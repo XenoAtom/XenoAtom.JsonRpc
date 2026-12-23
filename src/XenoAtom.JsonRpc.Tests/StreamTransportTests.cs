@@ -136,6 +136,41 @@ public sealed class StreamTransportTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task StreamIsNotDisposedWhileItsUseStarts(bool isRead, bool isSameStream)
+    {
+        using var stream = new SlowStartStream();
+        var transport = new JsonRpcStreamTransport(isRead || isSameStream ? stream : Stream.Null, !isRead || isSameStream ? stream : Stream.Null, JsonRpcFraming.Lines) { StartLimit = Timeout.InfiniteTimeSpan };
+        var use = Task.Run(() => isRead ? transport.ReceiveAsync(1000, default).AsTask() : transport.SendAsync(new JsonRpcMessage("{}"u8.ToArray()), default).AsTask());
+        await stream.IsStarting.Task.WaitAsync(Expect.Limit);
+        var disposal = Task.Run(() => transport.DisposeAsync().AsTask());
+        await Task.Delay(50);
+        Assert.IsFalse(stream.IsDisposed);
+
+        stream.MayStart.Set();
+        await use.WaitAsync(Expect.Limit);
+        await disposal.WaitAsync(Expect.Limit);
+        Assert.IsTrue(stream.IsDisposed);
+        Assert.IsFalse(stream.WasDisposedDuringAStart);
+    }
+
+    [TestMethod]
+    public async Task StreamThatBlocksIsDisposed()
+    {
+        using var stream = new SlowStartStream();
+        var transport = new JsonRpcStreamTransport(stream, Stream.Null, JsonRpcFraming.Lines) { StartLimit = TimeSpan.FromMilliseconds(10) };
+        var receive = Task.Run(() => transport.ReceiveAsync(1000, default).AsTask());
+        await stream.IsStarting.Task.WaitAsync(Expect.Limit);
+        await Task.Run(() => transport.DisposeAsync().AsTask()).WaitAsync(Expect.Limit);
+        Assert.IsTrue(stream.IsDisposed);
+        // The disposal ends the read, as it does with a socket.
+        await receive.WaitAsync(Expect.Limit);
+    }
+
+    [TestMethod]
     public void ArgumentsAreChecked()
     {
         var closed = new MemoryStream();
@@ -157,6 +192,48 @@ public sealed class StreamTransportTests
         {
             var length = Position == 0 ? first : next;
             return base.ReadAsync(buffer[..Math.Min(buffer.Length, length)], cancellationToken);
+        }
+    }
+
+    /// <summary>A stream whose reads and writes block before they return their task, until they may start or the stream is disposed.</summary>
+    private sealed class SlowStartStream : MemoryStream
+    {
+        private volatile bool _isStarting;
+
+        public TaskCompletionSource IsStarting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ManualResetEventSlim MayStart { get; } = new();
+
+        public bool IsDisposed { get; private set; }
+
+        public bool WasDisposedDuringAStart { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Start();
+            return new ValueTask<int>(0);
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Start();
+            return ValueTask.CompletedTask;
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            WasDisposedDuringAStart |= _isStarting;
+            IsDisposed = true;
+            MayStart.Set();
+            return ValueTask.CompletedTask;
+        }
+
+        private void Start()
+        {
+            _isStarting = true;
+            IsStarting.TrySetResult();
+            MayStart.Wait();
+            _isStarting = false;
         }
     }
 

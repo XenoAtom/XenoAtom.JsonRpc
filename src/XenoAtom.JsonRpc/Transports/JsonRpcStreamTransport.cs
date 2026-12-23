@@ -29,6 +29,11 @@ public sealed class JsonRpcStreamTransport : IJsonRpcTransport
     private readonly JsonRpcFraming _framing;
     private readonly ReceiveBuffer _received = new();
 
+    // A stream may not be disposed on one thread while another one starts to use it. An anonymous pipe hangs forever then on Unix (https://github.com/dotnet/runtime/issues/139352).
+    // So each read, write and disposal starts under the lock of its direction. A read or write that has started ends when the stream is disposed.
+    private readonly Lock _inputGate = new();
+    private readonly Lock _outputGate = new();
+
     /// <summary>How many of the unread bytes are known to contain no line break, with <see cref="JsonRpcFraming.Lines"/>.</summary>
     private int _searchedLength;
 
@@ -54,6 +59,9 @@ public sealed class JsonRpcStreamTransport : IJsonRpcTransport
         _framing = framing;
     }
 
+    /// <summary>How long a disposal waits for a stream that blocks the thread instead of returning a task. Its disposal may be what ends this.</summary>
+    internal TimeSpan StartLimit { get; init; } = TimeSpan.FromSeconds(1);
+
     /// <inheritdoc />
     public async ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
     {
@@ -61,8 +69,8 @@ public sealed class JsonRpcStreamTransport : IJsonRpcTransport
         // One write, so that the other side does not wake up for a part of a message.
         var buffer = ArrayPool<byte>.Shared.Rent(message.Json.Length + MaxFrameLength);
         var length = WriteFrame(message.Json.Span, buffer);
-        await _output.WriteAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
-        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        await StartWrite(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+        await StartFlush(cancellationToken).ConfigureAwait(false);
         // Not after an exception: the stream may still read it.
         ArrayPool<byte>.Shared.Return(buffer);
     }
@@ -76,7 +84,7 @@ public sealed class JsonRpcStreamTransport : IJsonRpcTransport
         {
             if (_framing == JsonRpcFraming.Lines ? TryReadLine(maxBytes, out var json) : TryReadContent(maxBytes, out json)) return new JsonRpcMessage(json);
 
-            var count = await _input.ReadAsync(_received.GetSpace(_contentLength ?? _received.Length + 1), cancellationToken).ConfigureAwait(false);
+            var count = await StartRead(_received.GetSpace(_contentLength ?? _received.Length + 1), cancellationToken).ConfigureAwait(false);
             if (count == 0)
             {
                 if (_received.Length == 0 && _contentLength is null) return null;
@@ -92,11 +100,42 @@ public sealed class JsonRpcStreamTransport : IJsonRpcTransport
         try
         {
             // The other side reads its end after the last message.
-            await _output.DisposeAsync().ConfigureAwait(false);
+            await StartDispose(_output).ConfigureAwait(false);
         }
         finally
         {
-            if (!ReferenceEquals(_input, _output)) await _input.DisposeAsync().ConfigureAwait(false);
+            if (!ReferenceEquals(_input, _output)) await StartDispose(_input).ConfigureAwait(false);
+        }
+    }
+
+    private ValueTask<int> StartRead(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        lock (_inputGate) return _input.ReadAsync(buffer, cancellationToken);
+    }
+
+    private ValueTask StartWrite(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
+    {
+        lock (_outputGate) return _output.WriteAsync(bytes, cancellationToken);
+    }
+
+    private Task StartFlush(CancellationToken cancellationToken)
+    {
+        lock (_outputGate) return _output.FlushAsync(cancellationToken);
+    }
+
+    private ValueTask StartDispose(Stream stream)
+    {
+        // Both locks when one stream has both directions.
+        var hasInput = ReferenceEquals(stream, _input) && _inputGate.TryEnter(StartLimit);
+        var hasOutput = ReferenceEquals(stream, _output) && _outputGate.TryEnter(StartLimit);
+        try
+        {
+            return stream.DisposeAsync();
+        }
+        finally
+        {
+            if (hasOutput) _outputGate.Exit();
+            if (hasInput) _inputGate.Exit();
         }
     }
 
