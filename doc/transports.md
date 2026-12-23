@@ -45,7 +45,7 @@ app.Map("/rpc", async (HttpContext context) =>
 });
 ```
 
-The client:
+The client, which can also [connect by itself](connections.md#when-a-connection-ends) and again after an interruption:
 
 ```csharp
 var webSocket = new ClientWebSocket();
@@ -114,6 +114,9 @@ The client does the same with a `NamedPipeClientStream` and `ConnectAsync`. Both
 ### The end of a stream
 
 The end of the input is the normal end of the connection. `Completion` fails when the input ends in the middle of a message, or contains something that is not in the framing.
+
+> [!NOTE]
+> Over a raw TCP connection, the other side can lose the last messages, also the [reason of a close](connections.md#close-with-a-reason). When one side closes its socket before it has read everything, the system resets the connection. Calls then fail with `Unavailable`, and `Completion` fails. The WebSocket transport avoids this, because both sides close together.
 
 ## Memory
 
