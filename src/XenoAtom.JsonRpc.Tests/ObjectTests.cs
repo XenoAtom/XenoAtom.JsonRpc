@@ -164,6 +164,7 @@ public sealed class ObjectTests
         pair.Service.Open = (_, _) => gate.Task;
         using var source = new CancellationTokenSource();
         var call = pair.Client.OpenAsync("a", source.Token);
+        pair.Service.WaitForOpen(1);
         source.Cancel();
         await Expect.CancelledAsync(call);
         gate.SetResult(pair.Service.Create("cancelled"));
@@ -171,6 +172,7 @@ public sealed class ObjectTests
 
         gate = new TaskCompletionSource<IRoom>();
         call = pair.Client.OpenAsync("b", default);
+        pair.Service.WaitForOpen(2);
         await pair.ClientConnection.CloseAsync().AsTask().WaitAsync(Expect.Limit);
         await Expect.ErrorAsync(JsonRpcErrorCodes.Unavailable, call);
         var disposal = new TaskCompletionSource();
@@ -392,6 +394,7 @@ public sealed class ObjectTests
 
         using var source = new CancellationTokenSource();
         var late = pair.Client.OpenAsync("late", source.Token);
+        pair.Service.WaitForOpen(2);
         source.Cancel();
         await Expect.CancelledAsync(late);
         gate.SetResult(pair.Service.Create("late"));

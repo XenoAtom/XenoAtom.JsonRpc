@@ -45,6 +45,9 @@ internal sealed class RoomService : IRooms
 
     public Func<string, CancellationToken, Task<IRoom>>? Open { get; set; }
 
+    /// <summary>How many calls of <see cref="OpenAsync"/> have started.</summary>
+    public int OpenCount;
+
     /// <summary>What the disposal of each room does.</summary>
     public Func<Room, ValueTask>? Disposing { get; set; }
 
@@ -55,11 +58,18 @@ internal sealed class RoomService : IRooms
         return room;
     }
 
-    public Task<IRoom> OpenAsync(string name, CancellationToken cancellationToken) => Open?.Invoke(name, cancellationToken) ?? Task.FromResult<IRoom>(Create(name));
+    public Task<IRoom> OpenAsync(string name, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref OpenCount);
+        return Open?.Invoke(name, cancellationToken) ?? Task.FromResult<IRoom>(Create(name));
+    }
 
     public ValueTask<IRoom?> FindAsync(string name, CancellationToken cancellationToken) => new(name == "none" ? null : Create(name));
 
     public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Waits until a call of <see cref="OpenAsync"/> has started. One that is cancelled earlier may never be sent.</summary>
+    public void WaitForOpen(int count) => Assert.IsTrue(SpinWait.SpinUntil(() => Volatile.Read(ref OpenCount) == count, Expect.Limit));
 
     /// <summary>Checks that each room is disposed once.</summary>
     public void AssertDisposedOnce(int count)
