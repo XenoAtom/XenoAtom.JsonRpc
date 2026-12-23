@@ -29,16 +29,12 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <JsonRpcGeneratorAssembly>$(MSBuildThisFileDirectory)..\XenoAtom.JsonRpc.Generators\bin\$(Configuration)\netstandard2.0\XenoAtom.JsonRpc.Generators.dll</JsonRpcGeneratorAssembly>
-    <JsonRpcBuildAssembly>$(MSBuildThisFileDirectory)..\XenoAtom.JsonRpc.Build\bin\$(Configuration)\netstandard2.0\XenoAtom.JsonRpc.Build.dll</JsonRpcBuildAssembly>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddToolsToPackage</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
 
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../../img/XenoAtom.JsonRpc.png" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)../../readme.md" Pack="true" PackagePath="/" />
-    <!-- The source generator and the MSBuild task are in the main package: they have no package of their own. -->
-    <None Include="$(JsonRpcGeneratorAssembly)" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(JsonRpcBuildAssembly)" Pack="true" PackagePath="tasks/netstandard2.0" Visible="false" />
     <None Include="buildTransitive/XenoAtom.JsonRpc.targets" Pack="true" PackagePath="buildTransitive" />
     <None Include="buildMultiTargeting/XenoAtom.JsonRpc.targets" Pack="true" PackagePath="buildMultiTargeting" />
   </ItemGroup>
@@ -55,6 +51,23 @@
     <ProjectReference Include="..\XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" UndefineProperties="TargetFramework" />
     <ProjectReference Include="..\XenoAtom.JsonRpc.Build\XenoAtom.JsonRpc.Build.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" UndefineProperties="TargetFramework" />
   </ItemGroup>
+
+  <!--
+    The source generator and the MSBuild task are in the main package: they have no package of their own.
+    Their projects tell where they were built. With a fixed path, a pack with another output folder takes an old build without a word.
+  -->
+  <Target Name="AddToolsToPackage" Condition="'$(TargetFramework)' == 'net11.0'">
+    <MSBuild Projects="..\XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" Targets="GetTargetPath" RemoveProperties="TargetFramework">
+      <Output TaskParameter="TargetOutputs" ItemName="_JsonRpcGeneratorAssembly" />
+    </MSBuild>
+    <MSBuild Projects="..\XenoAtom.JsonRpc.Build\XenoAtom.JsonRpc.Build.csproj" Targets="GetTargetPath" RemoveProperties="TargetFramework">
+      <Output TaskParameter="TargetOutputs" ItemName="_JsonRpcBuildAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_JsonRpcGeneratorAssembly)" PackagePath="analyzers/dotnet/cs" />
+      <TfmSpecificPackageFile Include="@(_JsonRpcBuildAssembly)" PackagePath="tasks/netstandard2.0" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.JsonRpc.Benchmarks" />

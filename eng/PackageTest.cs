@@ -9,6 +9,7 @@
 //   dotnet run eng/PackageTest.cs -- --sdk 10.0.100   with another SDK, for net10.0 only when it is one of .NET 10
 
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Text;
 
@@ -56,7 +57,18 @@ internal sealed class PackPart(string root, string[] frameworks) : Part(root, fr
     protected override void Run()
     {
         var repository = Path.GetFullPath(Path.Combine(GetFolder(), ".."));
-        RunIn(repository, ["pack", Path.Combine("src", "XenoAtom.JsonRpc"), "-c", "Release", "-o", Path.Combine(Root, "packages"), "-p:MinVerVersionOverride=0.0.1-test"], succeeds: true, hasOwnCache: false);
+        var artifacts = Path.Combine(Root, "artifacts");
+        RunIn(repository, ["pack", Path.Combine("src", "XenoAtom.JsonRpc"), "-c", "Release", "-o", Path.Combine(Root, "packages"), "--artifacts-path", artifacts, "-p:MinVerVersionOverride=0.0.1-test"], succeeds: true, hasOwnCache: false);
+
+        // Not older ones, from the usual output folder of the repository
+        using var package = ZipFile.OpenRead(Directory.GetFiles(Path.Combine(Root, "packages"), "*.nupkg").Single());
+        foreach (var (entry, project) in new[] { ("analyzers/dotnet/cs", "XenoAtom.JsonRpc.Generators"), ("tasks/netstandard2.0", "XenoAtom.JsonRpc.Build") })
+        {
+            using var stream = package.GetEntry($"{entry}/{project}.dll")!.Open();
+            using var content = new MemoryStream();
+            stream.CopyTo(content);
+            Check(content.ToArray().AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(artifacts, "bin", project, "release", project + ".dll"))), $"the package contains the {project} that was just built");
+        }
     }
 
     private static string GetFolder([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
