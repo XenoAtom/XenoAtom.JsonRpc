@@ -41,7 +41,7 @@ public interface IJsonRpcTransport : IAsyncDisposable
     /// <param name="maxBytes">The largest JSON to accept, <see cref="JsonRpcOptions.MaxMessageBytes"/>. For a larger one the transport throws a <see cref="JsonRpcException"/> with <see cref="JsonRpcErrorCodes.Exhausted"/>, without reading it into memory.</param>
     /// <param name="cancellationToken">Cancelled when the connection ends.</param>
     /// <returns>
-    /// The message, or <see langword="null"/> when the other side has closed. The JSON is valid until the next call of this method, so a transport needs only one buffer.
+    /// The message, or <see langword="null"/> when the other side has closed. The JSON is valid until the next call of this method, also when the transport is disposed before. So a transport needs only one buffer, and does not give it back to a pool when it is disposed.
     /// The attachments belong to the connection, which disposes those that nobody took. An exception ends the connection.
     /// </returns>
     ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken);

@@ -31,4 +31,7 @@ public sealed class JsonRpcException(int code, string message, Exception? inner 
 
     /// <summary>Whether a client made this exception from the answer or the end of a connection. See the remarks of the class.</summary>
     internal bool IsFromClient { get; set; }
+
+    /// <summary>What a transport throws for a message above the limit.</summary>
+    internal static JsonRpcException CreateTooLarge() => new(JsonRpcErrorCodes.Exhausted, "The message is too large");
 }

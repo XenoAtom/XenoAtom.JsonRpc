@@ -164,7 +164,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
             if (isLost || isTooLarge || exception is not null) DisposeCopies(message);
             if (exception is not null) throw exception;
             if (isLost) return ValueTask.CompletedTask;
-            if (isTooLarge) _receive.SetException(CreateTooLarge());
+            if (isTooLarge) _receive.SetException(JsonRpcException.CreateTooLarge());
             else if (isReceived) _receive.SetResult(message);
 
             lock (_gate)
@@ -209,7 +209,7 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
                         isSent = _isSenderWaiting;
                         _isSenderWaiting = false;
                         tooLarge = message;
-                        result = ValueTask.FromException<JsonRpcMessage?>(CreateTooLarge());
+                        result = ValueTask.FromException<JsonRpcMessage?>(JsonRpcException.CreateTooLarge());
                     }
                     else
                     {
@@ -285,8 +285,6 @@ public sealed class JsonRpcMemoryTransport : IJsonRpcTransport
             // It is null in the default value.
             if (message.Attachments is IDisposable[] copies) JsonRpcMemoryTransport.DisposeCopies(copies);
         }
-
-        private static JsonRpcException CreateTooLarge() => new(JsonRpcErrorCodes.Exhausted, "The message is too large");
 
         private static Exception CreateClosed() => new IOException("The other side has closed while it read the message.");
     }
