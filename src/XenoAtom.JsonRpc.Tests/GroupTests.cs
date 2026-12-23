@@ -773,6 +773,45 @@ public sealed class GroupTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task OuterGroupSurvivesInnerGroupDisposedOnAnotherThread(bool hasCallAfter)
+    {
+        var (connection, peer) = Peer.Connect();
+        var client = connection.GetClient<IHandWritten>();
+        var other = ExecutionContext.Capture()!;
+        Task first, innerCall = null!;
+        Task? second = null;
+        using (JsonRpcGroup.Begin())
+        {
+            first = client.SetTimeAsync(default, default);
+            ExecutionContext.Run(other, _ =>
+            {
+                var inner = OpenGroup.Begin()!;
+                innerCall = client.SetTimeAsync(default, default);
+                var thread = new Thread(() => Assert.ThrowsExactly<InvalidOperationException>(inner.End));
+                thread.Start();
+                thread.Join();
+            }, null);
+
+            if (hasCallAfter) second = client.SetTimeAsync(default, default);
+            Assert.IsEmpty(peer.Received);
+        }
+
+        Assert.IsFalse(JsonRpcGroup.IsOpen);
+        await Expect.ErrorAsync(JsonRpcErrorCodes.WrongState, innerCall);
+        Assert.HasCount(1, peer.Received);
+        var sent = peer.Take();
+        if (hasCallAfter)
+        {
+            using var doc = JsonDocument.Parse(sent);
+            Assert.AreEqual(2, doc.RootElement.GetArrayLength());
+            Assert.IsFalse(second!.IsCompleted);
+        }
+        Assert.IsFalse(first.IsCompleted);
+    }
+
+    [TestMethod]
     public async Task AttachmentsOfAGroup()
     {
         var all = new Handles();

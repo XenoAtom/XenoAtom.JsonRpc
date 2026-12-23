@@ -58,8 +58,9 @@ internal sealed class OpenGroup
             if (group is null || !Volatile.Read(ref group._isClosed)) return group;
 
             // Another thread has disposed it.
-            t_current = null;
-            return null;
+            while (group is not null && Volatile.Read(ref group._isClosed)) group = group._previous;
+            t_current = group;
+            return group;
         }
     }
 
@@ -130,7 +131,7 @@ internal sealed class OpenGroup
 
     private void End(bool isLost)
     {
-        var isOwner = t_current == this;
+        var isOwner = OfThread == this;
         if (!TryClose()) throw new InvalidOperationException(isLost ? LostMessage : "The group was already disposed.");
         if (!isOwner || isLost)
         {
