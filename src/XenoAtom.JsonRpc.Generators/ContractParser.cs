@@ -35,8 +35,8 @@ internal sealed class ContractParser
         _attribute = attribute;
         _compilation = compilation;
         _cancellationToken = cancellationToken;
-        _name = ReadArgument(attribute, "name", contract) as string ?? "";
-        _version = ReadArgument(attribute, "version", contract) as int? ?? 0;
+        _name = _diagnostics.ReadArgument(attribute, "name", contract) as string ?? "";
+        _version = _diagnostics.ReadArgument(attribute, "version", contract) as int? ?? 0;
         _minor = Attributes.GetProperty(attribute, "Minor") as int? ?? 0;
         _maxAttachments = Attributes.GetProperty(attribute, "MaxAttachments") as int? ?? 0;
         _wireName = _version >= 2 ? $"{_name}.v{_version}" : _name;
@@ -51,12 +51,8 @@ internal sealed class ContractParser
     {
         if (context.SemanticModel.GetDeclaredSymbol(context.Node, cancellationToken) is not INamedTypeSymbol contract) return null;
 
-        // The compiler reports an attribute without a constructor, for example while its arguments are typed.
-        var attributes = Attributes.FindAll(contract, "JsonRpcContractAttribute").ToArray();
-        if (attributes.Length == 0 || attributes[0].AttributeConstructor is null) return null;
-
-        // A partial interface has several declarations, and only one of them is read.
-        if (attributes[0].ApplicationSyntaxReference is not { } reference || reference.SyntaxTree != context.Node.SyntaxTree || !context.Node.Span.Contains(reference.Span)) return null;
+        var attributes = Attributes.FindAt(context.Node, contract, "JsonRpcContractAttribute");
+        if (attributes.Length == 0) return null;
 
         var parser = new ContractParser(contract, attributes[0], context.SemanticModel.Compilation, cancellationToken);
         if (attributes.Length > 1) parser.ReportContract("it has more than one attribute that makes it a contract");
@@ -80,7 +76,7 @@ internal sealed class ContractParser
         }
 
         _diagnostics.Fallback = null;
-        var context = _contextTypes.Count == 0 ? null : new ContextChecker(_compilation, _name, _attribute, _diagnostics).Check(_contextTypes, _types.HasEnumWithoutConverter);
+        var context = _contextTypes.Count == 0 ? null : new ContextChecker(_compilation, "contract", _name, _attribute, _diagnostics).Check(_contextTypes, _types.HasEnumWithoutConverter);
         if (_diagnostics.Count > 0) return new ContractResult(null, _diagnostics.ToArray());
 
         var code = TypeChecker.GetCode(_contract);
@@ -108,12 +104,6 @@ internal sealed class ContractParser
 
     private void Report(ISymbol symbol, string reason) => _diagnostics.Report(Diagnostics.UnsupportedMember, symbol, symbol.Name, reason);
 
-    private object? ReadArgument(AttributeData attribute, string parameter, ISymbol owner)
-    {
-        if (!Attributes.TryGetArgument(attribute, parameter, out var value)) _diagnostics.Report(Diagnostics.UnreadableAttribute, Attributes.GetLocation(attribute) ?? owner.Locations.FirstOrDefault(), attribute.AttributeClass?.Name ?? "", parameter);
-        return value;
-    }
-
     private void CheckContract()
     {
         var location = Attributes.GetLocation(_attribute);
@@ -127,18 +117,7 @@ internal sealed class ContractParser
         if (_maxAttachments < 0) ReportContract("MaxAttachments cannot be below 0");
         if (_contract.IsGenericType) ReportContract("it cannot be generic, or be inside of a generic type");
         if (!_contract.Interfaces.IsEmpty) ReportContract("it cannot have a base interface");
-        if (!IsVisible(_contract)) ReportContract("it and the types around it must be public or internal");
-    }
-
-    /// <summary>Gets whether the generated file can use a type.</summary>
-    private static bool IsVisible(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (current.IsFileLocal || current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal)) return false;
-        }
-
-        return true;
+        if (!TypeChecker.IsVisible(_contract)) ReportContract("it and the types around it must be public or internal");
     }
 
     /// <summary>
@@ -219,7 +198,7 @@ internal sealed class ContractParser
             // At the interface, or at the method when it is in another project.
             if (type.IsGenericType) Report(type, "it cannot be generic, or be inside of a generic type");
             if (type.Interfaces.Length != 1 || !Attributes.Is(type.Interfaces[0], "System", "IAsyncDisposable")) Report(type, "its only base interface must be IAsyncDisposable, because DisposeAsync ends it");
-            if (!IsVisible(type)) Report(type, "it and the types around it must be public or internal");
+            if (!TypeChecker.IsVisible(type)) Report(type, "it and the types around it must be public or internal");
 
             var name = Names.ToCamelCase(Names.WithoutPrefix(type.Name));
             if (_objects.Any(item => item.Name == name)) Report(type, $"another one of the contract '{_name}' has the name '{name}' too");
@@ -299,7 +278,7 @@ internal sealed class ContractParser
 
         var attribute = attributes[0];
         var errors = _diagnostics.Count;
-        var name = ReadArgument(attribute, "name", method) as string ?? "";
+        var name = _diagnostics.ReadArgument(attribute, "name", method) as string ?? "";
         if (_diagnostics.Count > errors) return null;
         if (!Names.IsWireName(name))
         {

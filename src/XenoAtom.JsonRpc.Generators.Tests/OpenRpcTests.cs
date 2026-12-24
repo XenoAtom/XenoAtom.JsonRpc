@@ -195,7 +195,7 @@ public sealed partial class OpenRpcTests
     internal static void AssertSame(JsonElement expected, JsonElement actual) =>
         Assert.IsTrue(JsonElement.DeepEquals(expected, actual), $"Expected: {expected.GetRawText()}\nActual: {actual.GetRawText()}");
 
-    private static JsonElement ReadResource(string name)
+    internal static JsonElement ReadResource(string name)
     {
         using var stream = typeof(OpenRpcTests).Assembly.GetManifestResourceStream(name)!;
         using var document = JsonDocument.Parse(stream);
@@ -277,6 +277,52 @@ public sealed partial class OpenRpcTests
         AssertJson("null", Get(properties, "none", "default"));
         Assert.IsFalse(Get(properties, "infinite").TryGetProperty("default", out _));
         Assert.IsFalse(Schema("Defaults").TryGetProperty("required", out _));
+    }
+
+    /// <summary>An ignored override hides the base property of the same type. A further override does not inherit <c>[JsonIgnore]</c>.</summary>
+    [TestMethod]
+    public void IgnoredOverrides()
+    {
+        var description = Parse(Describe("""
+            [JsonRpcContract("test", 1, Json = typeof(Json))] public interface ITest { Task SetAsync(Request request, Again again, CancellationToken cancellationToken); }
+            public class First { public virtual int Ignored { get; set; } public virtual int Kept { get; set; } }
+            public class Second : First { public override int Ignored { get; set; } [JsonIgnore] public override int Kept { get; set; } }
+            public class Request : Second { [JsonIgnore] public override int Ignored { get; set; } public override int Kept { get; set; } }
+            public sealed class Again : Request { public override int Ignored { get; set; } }
+            [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+            [JsonSerializable(typeof(Request)), JsonSerializable(typeof(Again))] public sealed partial class Json : JsonSerializerContext;
+            """).Json);
+        CollectionAssert.AreEqual(new[] { "kept" }, GetMembers("Request"));
+        CollectionAssert.AreEqual(new[] { "ignored", "kept" }, GetMembers("Again"));
+
+        string[] GetMembers(string type) => [.. Get(description, "components", "schemas", type, "properties").EnumerateObject().Select(static member => member.Name)];
+    }
+
+    /// <summary>An ignored property declared with <c>new</c> hides a base property only when both are virtual and have the same type.</summary>
+    [TestMethod]
+    public void IgnoredHidingProperties()
+    {
+        var description = Parse(Describe("""
+            [JsonRpcContract("test", 1, Json = typeof(Json))] public interface ITest { Task SetAsync(Request request, CancellationToken cancellationToken); }
+            public class Base
+            {
+                public virtual int Hidden { get; set; }
+                public virtual int OtherType { get; set; }
+                public virtual int NotVirtual { get; set; }
+                public int Plain { get; set; }
+            }
+            public class Request : Base
+            {
+                [JsonIgnore] public new virtual int Hidden { get; set; }
+                [JsonIgnore] public new virtual string? OtherType { get; set; }
+                [JsonIgnore] public new int NotVirtual { get; set; }
+                [JsonIgnore] public new virtual int Plain { get; set; }
+            }
+            [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+            [JsonSerializable(typeof(Request))] public sealed partial class Json : JsonSerializerContext;
+            """).Json);
+        var properties = Get(description, "components", "schemas", "Request", "properties");
+        CollectionAssert.AreEquivalent(new[] { "otherType", "notVirtual", "plain" }, properties.EnumerateObject().Select(static member => member.Name).ToArray());
     }
 
     /// <summary>What a schema says depends on where its type is used.</summary>

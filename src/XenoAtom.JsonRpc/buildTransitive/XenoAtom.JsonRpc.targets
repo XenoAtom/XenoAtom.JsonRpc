@@ -1,6 +1,7 @@
 <Project>
   <!--
-    Writes the description of each contract of the project to obj/…/jsonrpc/<contract>.openrpc.json after the compilation, and compares it with the published one.
+    Writes the description of each contract of the project to obj/…/jsonrpc/<contract>.openrpc.json after the compilation, and the schema of each record to <schema>.schema.json beside it.
+    Compares both with the published ones.
     NuGet imports this file for each project that references the package. A project that references the library by path imports it itself, as samples/HelloRpc does.
 
     Publish a contract:
@@ -14,12 +15,15 @@
     - UpdateContracts never writes over a published contract that has one of these errors. When a contract was published too early and no program uses it, delete its file first.
     - A new major version is another contract with a file of its own. Both can be in the project at the same time.
 
+    A schema is published in the same way, as contracts/<schema>.schema.json. It has no version. So JRPC102 asks for a review of the changes, and UpdateContracts then writes the file.
+    It never writes over a published schema that has JRPC101 or JRPC103.
+
     Properties of the project:
-    - UpdateContracts: true writes the published contracts, best on the command line.
-    - JsonRpcContractsFolder: the folder with the published contracts, "contracts" by default.
+    - UpdateContracts: true writes the published contracts and schemas, best on the command line.
+    - JsonRpcContractsFolder: the folder with the published contracts and schemas, "contracts" by default.
 
     Targets that need the files run after WriteJsonRpcFiles and find them in @(JsonRpcGeneratedFile). The files can come from other generators too: each [assembly: JsonRpcGeneratedFile]
-    is written, and only those that end with .openrpc.json are compared.
+    is written, and only those that end with .openrpc.json and the schemas of this library are compared.
   -->
   <PropertyGroup>
     <JsonRpcContractsFolder Condition="'$(JsonRpcContractsFolder)' == ''">contracts</JsonRpcContractsFolder>
@@ -30,7 +34,7 @@
 
   <ItemGroup>
     <!-- Visual Studio does not start MSBuild when nothing has changed, and does not know these files. -->
-    <UpToDateCheckInput Include="$(JsonRpcContractsFolder)\*.openrpc.json" />
+    <UpToDateCheckInput Include="$(JsonRpcContractsFolder)\*.openrpc.json;$(JsonRpcContractsFolder)\*.schema.json" />
   </ItemGroup>
 
   <!--
@@ -38,7 +42,7 @@
     after the project. Another value of the project stays, such as Always. A folder in wwwroot is chosen to serve the contracts, so nothing changes there.
   -->
   <ItemGroup Condition="!$(JsonRpcContractsFolder.StartsWith('wwwroot'))">
-    <Content Update="$(JsonRpcContractsFolder)\*.openrpc.json">
+    <Content Update="$(JsonRpcContractsFolder)\*.openrpc.json;$(JsonRpcContractsFolder)\*.schema.json">
       <CopyToOutputDirectory Condition="'%(Content.CopyToOutputDirectory)' == 'PreserveNewest'">Never</CopyToOutputDirectory>
       <CopyToPublishDirectory Condition="'%(Content.CopyToPublishDirectory)' == 'PreserveNewest'">Never</CopyToPublishDirectory>
     </Content>
@@ -54,13 +58,20 @@
       <_JsonRpcContractsFolder>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(JsonRpcContractsFolder)'))</_JsonRpcContractsFolder>
       <!-- Written last and only without an error, so an error comes again with the next build. -->
       <_JsonRpcStamp>$(_JsonRpcOutputFolder).stamp</_JsonRpcStamp>
-      <_JsonRpcOutputs>$(_JsonRpcStamp)</_JsonRpcOutputs>
-      <!-- A file that never exists: an update always runs. -->
-      <_JsonRpcOutputs Condition="'$(UpdateContracts)' == 'true'">$(_JsonRpcStamp).update</_JsonRpcOutputs>
     </PropertyGroup>
+    <!-- The stamp lists the files we wrote. A missing output is not a removed contract or schema. -->
+    <ReadLinesFromFile File="$(_JsonRpcStamp)" Condition="Exists('$(_JsonRpcStamp)')">
+      <Output TaskParameter="Lines" ItemName="_JsonRpcPreviousFile" />
+    </ReadLinesFromFile>
     <ItemGroup>
-      <_JsonRpcInput Include="@(IntermediateAssembly->'%(FullPath)');$(JsonRpcBuildAssembly);$(_JsonRpcContractsFolder)\*.openrpc.json" />
+      <_JsonRpcMissing Include="@(_JsonRpcPreviousFile)" Condition="!Exists('%(_JsonRpcPreviousFile.Identity)')" />
+      <_JsonRpcInput Include="@(IntermediateAssembly->'%(FullPath)');$(JsonRpcBuildAssembly);$(_JsonRpcContractsFolder)\*.openrpc.json;$(_JsonRpcContractsFolder)\*.schema.json" />
     </ItemGroup>
+    <PropertyGroup>
+      <_JsonRpcOutputs>$(_JsonRpcStamp)</_JsonRpcOutputs>
+      <!-- A file that never exists: an update or a repair always runs. -->
+      <_JsonRpcOutputs Condition="'$(UpdateContracts)' == 'true' or '@(_JsonRpcMissing)' != ''">$(_JsonRpcStamp).update</_JsonRpcOutputs>
+    </PropertyGroup>
   </Target>
 
   <!--
@@ -84,7 +95,10 @@
           Inputs="@(_JsonRpcInput)"
           Outputs="$(_JsonRpcOutputs)">
     <WriteJsonRpcFiles Assembly="@(IntermediateAssembly->'%(FullPath)')" OutputFolder="$(_JsonRpcOutputFolder)" ContractsFolder="$(_JsonRpcContractsFolder)" UpdateContracts="$(UpdateContracts)" />
-    <Touch Files="$(_JsonRpcStamp)" AlwaysCreate="true" />
+    <ItemGroup>
+      <_JsonRpcWritten Include="$(_JsonRpcOutputFolder)\**\*" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_JsonRpcStamp)" Lines="@(_JsonRpcWritten)" Overwrite="true" />
   </Target>
 
   <!-- Also when the target above had nothing to do. `dotnet clean` deletes what is in FileWrites. -->
@@ -96,8 +110,8 @@
   </Target>
 
   <!--
-    Finds published contracts that the project does not have any more. With several target frameworks, this runs in the outer build after all of them, and not in each one.
-    It needs no stamp: the task only runs when there is a file without a contract.
+    Finds published contracts and schemas that the project does not have any more. With several target frameworks, this runs in the outer build after all of them, and not in each one.
+    It needs no stamp: the task only runs when there is a file without a contract or a schema.
   -->
   <Target Name="_FindRemovedJsonRpcContracts"
           AfterTargets="_CollectJsonRpcFiles;Build"
@@ -107,7 +121,7 @@
       <_JsonRpcProjectFolder>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)'))</_JsonRpcProjectFolder>
     </PropertyGroup>
     <ItemGroup Condition="$([MSBuild]::NormalizeDirectory('$(_JsonRpcContractsFolder)').StartsWith('$(_JsonRpcProjectFolder)', StringComparison.OrdinalIgnoreCase))">
-      <_JsonRpcRemovedContract Include="$(_JsonRpcContractsFolder)\*.openrpc.json" />
+      <_JsonRpcRemovedContract Include="$(_JsonRpcContractsFolder)\*.openrpc.json;$(_JsonRpcContractsFolder)\*.schema.json" />
     </ItemGroup>
     <MSBuild Condition="'$(IsCrossTargetingBuild)' == 'true' and '@(_JsonRpcRemovedContract)' != ''" Projects="@(_InnerBuildProjects)" Targets="_CollectJsonRpcFiles" BuildInParallel="$(BuildInParallel)">
       <Output TaskParameter="TargetOutputs" ItemName="JsonRpcGeneratedFile" />

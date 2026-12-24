@@ -18,6 +18,7 @@ A source generator writes the code. There is no reflection, and it works with Na
 - **Attachments**: things that cannot be JSON, such as file descriptors, when the transport can carry them
 - **Objects**: a method can return an object that stays in the service, with a connection of its own
 - **A public description**: an [OpenRPC](https://spec.open-rpc.org/) document for each contract, and an error of the build when a change would break existing clients
+- **Schemas of records**: a JSON Schema for the settings of a program, with descriptions, default values and limits, and an error of the build when a change would break existing files
 - **Transports**: WebSocket, streams and pipes, memory, or one of your own
 - **Tracing** with `System.Diagnostics.Activity`
 
@@ -140,6 +141,7 @@ For two processes or two computers, only the transport is another one: see [Tran
 | [Connections](doc/connections.md) | Life of a connection, errors, deadlines, cancellation, reconnection, permissions, streams, objects, groups, threads, tracing and limits |
 | [Transports](doc/transports.md) | WebSocket, streams and pipes, memory, and how to write your own |
 | [Contract files](doc/contract-files.md) | Descriptions, publishing, compatible changes, `rpc.discover`, and calls without the interface |
+| [Schemas of records](doc/schemas.md) | `[JsonRpcSchema]`, descriptions, default values, limits, keywords of your own, replaced members, and the errors `JRPC012` to `JRPC016` |
 | [Messages](doc/messages.md) | What is on the wire, for the other side in another language |
 
 [HelloRpc](samples/HelloRpc/Program.cs) is a complete sample in one file.

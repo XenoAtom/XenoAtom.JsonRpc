@@ -158,6 +158,92 @@ public sealed class GeneratedFileWriterTests
         Assert.AreEqual(changed, File.ReadAllText(path));
     }
 
+    private const string Schema = "sample.clock.settings.schema.json";
+
+    private static string DescribeSettings(string member) => SchemaTests.Describe(
+        SchemaTests.Usings + "/** <summary>The settings.</summary> */ [JsonRpcSchema(\"sample.clock.settings\", Json = typeof(SettingsJson))] public sealed record Settings { /** <summary>The size.</summary> */ " + member + " }",
+        SchemaTests.Context());
+
+    /// <summary>A schema has no version, so an update publishes each change that breaks nobody.</summary>
+    [TestMethod]
+    public void UpdatePublishesACompatibleChangeOfASchema()
+    {
+        var path = Path.Combine(Contracts, Schema);
+        var (first, wider, other) = (DescribeSettings("[Range(1, 5)] public int Size { get; init; } = 1;"), DescribeSettings("[Range(0, 5)] public int Size { get; init; } = 1;"), DescribeSettings("public string? Size { get; init; }"));
+        Assert.IsEmpty(Write(false, (Schema, first)));
+        Assert.IsFalse(Directory.Exists(Contracts));
+        Assert.IsEmpty(Write(true, (Schema, first)));
+
+        CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, wider)));
+        Assert.AreEqual(first, File.ReadAllText(path));
+        Assert.IsEmpty(Write(true, (Schema, wider)));
+        Assert.AreEqual(wider, File.ReadAllText(path));
+        Assert.HasCount(2, _published);
+
+        // Never over a change that breaks somebody, or over a file that is something else
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, first)));
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, other)));
+        Assert.AreEqual(wider, File.ReadAllText(path));
+        File.WriteAllText(path, "{}");
+        CollectionAssert.AreEqual(new[] { "JRPC103 " + Schema }, Write(true, (Schema, first)));
+        Assert.AreEqual("{}", File.ReadAllText(path));
+        Assert.HasCount(2, _published);
+    }
+
+    /// <summary>The life of a member that another one replaces. Each step has to be published before the next one.</summary>
+    [TestMethod]
+    public void UpdatePublishesTheRemovalOfAReplacedMember()
+    {
+        const string old = "public int Size { get; init; }";
+        const string other = "/** <summary>The length.</summary> */ public string? Length { get; init; }";
+        var path = Path.Combine(Contracts, Schema);
+        var (first, replaced, removed) = (DescribeSettings(old), DescribeSettings($"[ReplacedBy(nameof(Length))] {old} {other}"), DescribeSettings("public string? Length { get; init; }"));
+        Assert.IsEmpty(Write(true, (Schema, first)));
+
+        // The removal needs a published mark
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, removed)));
+        Assert.AreEqual(first, File.ReadAllText(path));
+
+        foreach (var schema in new[] { replaced, removed })
+        {
+            var before = File.ReadAllText(path);
+            CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, schema)));
+            Assert.AreEqual(before, File.ReadAllText(path));
+            Assert.IsEmpty(Write(true, (Schema, schema)));
+            Assert.AreEqual(schema, File.ReadAllText(path));
+            Assert.IsEmpty(Write(false, (Schema, schema)));
+        }
+
+        // The published schema does not have the old name any more. So a new member with it looks like any other, and only the docs can forbid it.
+        CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, DescribeSettings("public string? Length { get; init; } /** <summary>The size.</summary> */ public string? Size { get; init; }"))));
+        Assert.HasCount(3, _published);
+    }
+
+    [TestMethod]
+    public void WithdrawingAReplacementRestoresTheRemovalCheck()
+    {
+        const string members = "public int Size { get; init; } /** <summary>The length.</summary> */ public int Length { get; init; }";
+        var marked = DescribeSettings("[ReplacedBy(nameof(Length))] " + members);
+        var unmarked = DescribeSettings(members);
+        var removed = DescribeSettings("public int Length { get; init; }");
+        var path = Path.Combine(Contracts, Schema);
+
+        Assert.IsEmpty(Write(true, (Schema, marked)));
+        CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, unmarked)));
+        Assert.IsEmpty(Write(true, (Schema, unmarked)));
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, removed)));
+        Assert.AreEqual(unmarked, File.ReadAllText(path));
+    }
+
+    [TestMethod]
+    public void SchemaOfAnotherGeneratorIsNotCompared()
+    {
+        const string other = """{"$schema":"http://json-schema.org/draft-07/schema#","title":"other","type":"object","properties":{},"additionalProperties":false}""";
+        Assert.IsEmpty(Write(true, ("other.schema.json", other), ("text.schema.json", "no JSON"), ("folder/" + Schema, DescribeSettings("public int Size { get; init; }"))));
+        Assert.IsFalse(Directory.Exists(Contracts));
+        Assert.IsTrue(File.Exists(Path.Combine(Output, "other.schema.json")));
+    }
+
     /// <summary>Git writes them on Windows.</summary>
     [TestMethod]
     public void OtherLineBreaksAreNoChange()

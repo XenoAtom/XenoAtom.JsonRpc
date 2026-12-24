@@ -48,13 +48,15 @@ internal sealed class Documentation
     // A project without GenerateDocumentationFile has its documentation as normal comments.
     private static string? ReadComments(ISymbol symbol, CancellationToken cancellationToken)
     {
-        if (symbol.DeclaringSyntaxReferences.FirstOrDefault() is not { } reference) return null;
         StringBuilder? builder = null;
-        foreach (var trivia in reference.GetSyntax(cancellationToken).GetLeadingTrivia())
+        foreach (var reference in symbol.DeclaringSyntaxReferences)
         {
-            if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)) continue;
-            var text = trivia.ToString();
-            if (text.StartsWith("///", StringComparison.Ordinal)) (builder ??= new StringBuilder("<doc>")).Append(text, 3, text.Length - 3).Append('\n');
+            foreach (var trivia in reference.GetSyntax(cancellationToken).GetLeadingTrivia())
+            {
+                if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)) continue;
+                var text = trivia.ToString();
+                if (text.StartsWith("///", StringComparison.Ordinal)) (builder ??= new StringBuilder("<doc>")).Append(text, 3, text.Length - 3).Append('\n');
+            }
         }
 
         return builder?.Append("</doc>").ToString();

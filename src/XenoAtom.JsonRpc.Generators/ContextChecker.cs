@@ -8,38 +8,45 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace XenoAtom.JsonRpc.Generators;
 
 /// <summary>
-/// Checks the <c>JsonSerializerContext</c> of a contract. Its code comes from the generator of <c>System.Text.Json</c>, which this one cannot see, so only its attributes count.
+/// Checks the <c>JsonSerializerContext</c> of a contract or of a schema. Its code comes from the generator of <c>System.Text.Json</c>, which this one cannot see, so only its attributes count.
 /// </summary>
-internal sealed class ContextChecker(Compilation compilation, string contract, AttributeData contractAttribute, DiagnosticBag diagnostics)
+/// <param name="compilation">The project.</param>
+/// <param name="kind">What has the context, for the messages: <c>contract</c> or <c>schema</c>.</param>
+/// <param name="name">Its name.</param>
+/// <param name="attribute">Its attribute, with the property <c>Json</c>.</param>
+/// <param name="diagnostics">Gets the errors.</param>
+internal sealed class ContextChecker(Compilation compilation, string kind, string name, AttributeData attribute, DiagnosticBag diagnostics)
 {
     private const string JsonSerialization = "System.Text.Json.Serialization";
+
+    private readonly string _owner = $"{kind} '{name}'";
 
     /// <param name="types">The types that need the context.</param>
     /// <param name="hasEnum">Whether they contain an enum that needs a context that writes it as text.</param>
     /// <returns>The context in C#, or null when there is none or it is not valid.</returns>
     public string? Check(List<ITypeSymbol> types, bool hasEnum)
     {
-        var location = Attributes.GetLocation(contractAttribute);
-        if (Attributes.GetProperty(contractAttribute, "Json") is not INamedTypeSymbol context)
+        var location = Attributes.GetLocation(attribute);
+        if (Attributes.GetProperty(attribute, "Json") is not INamedTypeSymbol context)
         {
-            diagnostics.Report(Diagnostics.MissingContext, location, contract, string.Join(" ", types.Select(type => GetLine(type, null))));
+            diagnostics.Report(Diagnostics.MissingContext, location, _owner, string.Join(" ", types.Select(type => GetLine(type, null))));
             return null;
         }
 
         if (!Attributes.IsOrDerivesFrom(context.BaseType, JsonSerialization, "JsonSerializerContext") || context.IsGenericType || !compilation.IsSymbolAccessibleWithin(context, compilation.Assembly))
         {
-            diagnostics.Report(Diagnostics.InvalidContext, location, context.ToDisplayString());
+            diagnostics.Report(Diagnostics.InvalidContext, location, context.ToDisplayString(), kind);
             return null;
         }
 
-        // The context of another assembly has no place in the project
-        var contextLocation = context.Locations.FirstOrDefault(static item => item.IsInSource) ?? location;
+        // The context of another project has no place in this one, also when an IDE has it open and gives its source
+        var contextLocation = context.Locations.FirstOrDefault(item => item.SourceTree is { } tree && compilation.ContainsSyntaxTree(tree)) ?? location;
         var lines = context.GetAttributes().Where(static attribute => Attributes.Is(attribute.AttributeClass, JsonSerialization, "JsonSerializableAttribute")).ToArray();
         var known = new HashSet<ITypeSymbol>(lines.Select(static line => Attributes.GetArgument(line, 0)).OfType<ITypeSymbol>(), SymbolEqualityComparer.Default);
         foreach (var type in types.Where(type => !known.Contains(type)))
-            diagnostics.Report(Diagnostics.MissingSerializable, contextLocation, contract, type.ToDisplayString(), GetLine(type, context), context.ToDisplayString());
+            diagnostics.Report(Diagnostics.MissingSerializable, contextLocation, _owner, type.ToDisplayString(), GetLine(type, context), context.ToDisplayString());
 
-        foreach (var problem in GetOptionProblems(context, lines, hasEnum)) diagnostics.Report(Diagnostics.ContextOptions, contextLocation, context.ToDisplayString(), problem);
+        foreach (var problem in GetOptionProblems(context, lines, hasEnum)) diagnostics.Report(Diagnostics.ContextOptions, contextLocation, context.ToDisplayString(), kind, problem);
         return TypeChecker.GetCode(context);
     }
 
@@ -48,7 +55,7 @@ internal sealed class ContextChecker(Compilation compilation, string contract, A
     {
         // Without the '?' of reference types: it makes no difference there, and is a warning in a project without nullable annotations.
         const SymbolDisplayMiscellaneousOptions nullable = SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier;
-        var name = context?.DeclaringSyntaxReferences.FirstOrDefault() is { } reference
+        var name = context?.DeclaringSyntaxReferences.FirstOrDefault() is { } reference && compilation.ContainsSyntaxTree(reference.SyntaxTree)
             ? type.ToMinimalDisplayString(compilation.GetSemanticModel(reference.SyntaxTree), reference.Span.Start, SymbolDisplayFormat.MinimallyQualifiedFormat.RemoveMiscellaneousOptions(nullable))
             : type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat.RemoveMiscellaneousOptions(nullable));
         return $"[JsonSerializable(typeof({name}))]";
@@ -71,7 +78,7 @@ internal sealed class ContextChecker(Compilation compilation, string contract, A
     private static bool IsDefault(TypedConstant value) =>
         value.IsNull || (value.Kind == TypedConstantKind.Array ? value.Values.IsEmpty : value.Value is false or 0);
 
-    private static IEnumerable<string> GetOptionProblems(INamedTypeSymbol context, AttributeData[] lines, bool hasEnum)
+    private IEnumerable<string> GetOptionProblems(INamedTypeSymbol context, AttributeData[] lines, bool hasEnum)
     {
         const int camelCase = 1;     // JsonKnownNamingPolicy.CamelCase
         const int web = 1;           // JsonSerializerDefaults.Web, which also uses camelCase
@@ -80,11 +87,11 @@ internal sealed class ContextChecker(Compilation compilation, string contract, A
         var options = Attributes.FindJson(context, "JsonSourceGenerationOptionsAttribute");
         var naming = Attributes.GetProperty(options, "PropertyNamingPolicy") ?? (Attributes.GetArgument(options, 0) is web ? camelCase : null);
         if (naming is not camelCase) yield return "[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]";
-        if (hasEnum && Attributes.GetProperty(options, "UseStringEnumConverter") is not true) yield return "[JsonSourceGenerationOptions(UseStringEnumConverter = true)], because the contract has enums";
+        if (hasEnum && Attributes.GetProperty(options, "UseStringEnumConverter") is not true) yield return $"[JsonSourceGenerationOptions(UseStringEnumConverter = true)], because the {kind} has enums";
         foreach (var option in options?.NamedArguments ?? [])
         {
             if (!s_knownOptions.Contains(option.Key) && !IsDefault(option.Value))
-                yield return $"'{option.Key}' is not possible, because it changes the JSON in a way that the description of the contract does not say{(option.Key == "DefaultIgnoreCondition" ? ". Use [JsonIgnore] on a property" : "")}";
+                yield return $"'{option.Key}' is not possible, because it changes the JSON in a way that the description of the {kind} does not say{(option.Key == "DefaultIgnoreCondition" ? ". Use [JsonIgnore] on a property" : "")}";
         }
 
         if (Attributes.GetProperty(options, "GenerationMode") is serialization || lines.Any(static line => Attributes.GetProperty(line, "GenerationMode") is serialization))

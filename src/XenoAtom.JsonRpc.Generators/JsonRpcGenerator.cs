@@ -10,7 +10,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace XenoAtom.JsonRpc.Generators;
 
 /// <summary>
-/// Writes the client, the service side and the description of each interface with a <c>[JsonRpcContract]</c>.
+/// Writes the client, the service side and the description of each interface with a <c>[JsonRpcContract]</c>, and the schema of each class with a <c>[JsonRpcSchema]</c>.
 /// </summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class JsonRpcGenerator : IIncrementalGenerator
@@ -20,6 +20,9 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
     internal const string NameStep = "Name";
     internal const string DiagnosticStep = "Diagnostic";
     internal const string AttributeStep = "Attribute";
+    internal const string SchemaResultStep = "SchemaResult";
+    internal const string SchemaStep = "Schema";
+    internal const string SchemaNameStep = "SchemaName";
 
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -55,18 +58,40 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
 
         // The place of a contract is not in its model, because each edit before it would change the model. So it is only looked up when there is a conflict.
         var duplicates = conflicts.SelectMany(static (conflicts, _) => conflicts.Contracts).Combine(context.CompilationProvider);
-        context.RegisterSourceOutput(duplicates, static (output, value) =>
+        context.RegisterSourceOutput(duplicates, static (output, value) => ReportDuplicate(output, Diagnostics.DuplicateContract, value.Left.Interface, value.Left.WireName, value.Right));
+
+        var schemaResults = context.SyntaxProvider
+            .CreateSyntaxProvider(static (node, _) => node is ClassDeclarationSyntax { AttributeLists.Count: > 0 } or RecordDeclarationSyntax { AttributeLists.Count: > 0 }, SchemaParser.Parse)
+            .Where(static result => result is not null)
+            .Select(static (result, _) => result!)
+            .WithTrackingName(SchemaResultStep);
+
+        var schemas = schemaResults
+            .Where(static result => result.Schema is not null)
+            .Select(static (result, _) => result.Schema!)
+            .WithTrackingName(SchemaStep);
+
+        var equalSchemas = schemas
+            .Select(static (schema, _) => (schema.Type, schema.Name))
+            .Collect()
+            .Select(static (names, _) => FindEqual(names, static name => name.Name).ToEquatableArray())
+            .WithTrackingName(SchemaNameStep);
+        context.RegisterSourceOutput(schemas.Combine(equalSchemas), static (output, value) =>
         {
-            var ((code, name), compilation) = value;
-            var symbol = DocumentationCommentId.GetFirstSymbolForDeclarationId("T:" + code.Replace("global::", "").Replace("@", ""), compilation);
-            output.ReportDiagnostic(Diagnostic.Create(Diagnostics.DuplicateContract, symbol?.Locations.FirstOrDefault(), name));
+            var (schema, equalSchemas) = value;
+            // A contract's hint name is a qualified C# identifier. A hyphen keeps the two sets disjoint.
+            if (!equalSchemas.Contains((schema.Type, schema.Name))) output.AddSource(schema.Name + ".schema-json.g.cs", SourceText.From(WriteSchema(schema), Encoding.UTF8));
         });
 
-        // Two contracts can use the same type or the same context, and each error is reported once.
+        var duplicateSchemas = equalSchemas.SelectMany(static (names, _) => names).Combine(context.CompilationProvider);
+        context.RegisterSourceOutput(duplicateSchemas, static (output, value) => ReportDuplicate(output, Diagnostics.DuplicateSchema, value.Left.Type, value.Left.Name, value.Right));
+
+        // Two contracts or schemas can use the same type or the same context, and each error is reported once.
         var diagnostics = results
             .SelectMany(static (result, _) => result.Diagnostics)
             .Collect()
-            .SelectMany(static (items, _) => items.Distinct())
+            .Combine(schemaResults.SelectMany(static (result, _) => result.Diagnostics).Collect())
+            .SelectMany(static (items, _) => items.Left.Concat(items.Right).Distinct())
             .WithTrackingName(DiagnosticStep);
         context.RegisterSourceOutput(diagnostics, static (output, diagnostic) => output.ReportDiagnostic(diagnostic.ToDiagnostic()));
 
@@ -76,6 +101,26 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
             .WithTrackingName(AttributeStep);
         context.RegisterSourceOutput(attributeDiagnostics, static (output, diagnostic) => output.ReportDiagnostic(diagnostic.ToDiagnostic()));
     }
+
+    private static void ReportDuplicate(SourceProductionContext output, DiagnosticDescriptor descriptor, string code, string name, Compilation compilation)
+    {
+        var symbol = DocumentationCommentId.GetFirstSymbolForDeclarationId("T:" + code.Replace("global::", "").Replace("@", ""), compilation);
+        var location = symbol?.Locations.FirstOrDefault();
+        if (symbol is { Locations.Length: > 1 })
+        {
+            // The first part of a partial type need not be the one that declares the name.
+            var attribute = descriptor == Diagnostics.DuplicateSchema ? "JsonRpcSchemaAttribute" : "JsonRpcContractAttribute";
+            var reference = Attributes.FindAll(symbol, attribute).FirstOrDefault()?.ApplicationSyntaxReference;
+            location = reference?.GetSyntax(output.CancellationToken).FirstAncestorOrSelf<TypeDeclarationSyntax>()?.Identifier.GetLocation() ?? location;
+        }
+
+        output.ReportDiagnostic(Diagnostic.Create(descriptor, location, name));
+    }
+
+    /// <summary>Writes the file of a schema. It has no code: the build finds the document in the assembly.</summary>
+    private static string WriteSchema(SchemaModel schema) =>
+        // JSON never has three quotes one after the other, and the last line break is not part of the text
+        $"// <auto-generated/>\n[assembly: global::XenoAtom.JsonRpc.Generated.JsonRpcGeneratedFile({Literals.ToCode(schema.Name + ".schema.json")}, \"\"\"\n{schema.Json}\n\"\"\")]\n";
 
     /// <summary>Finds the items with a name that another one has too, without a difference between upper and lower case.</summary>
     private static IEnumerable<T> FindEqual<T>(IEnumerable<T> items, Func<T, string> getName) =>

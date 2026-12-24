@@ -1,6 +1,6 @@
 # XenoAtom.JsonRpc
 
-A JSON-RPC 2.0 library for .NET that turns a C# interface into a client, a service and an OpenRPC description, with a source generator and without reflection.
+A JSON-RPC 2.0 library for .NET that turns a C# interface into a client, a service and an OpenRPC description, and a record into a JSON Schema, with a source generator and without reflection.
 
 Paths/commands below are relative to this directory.
 

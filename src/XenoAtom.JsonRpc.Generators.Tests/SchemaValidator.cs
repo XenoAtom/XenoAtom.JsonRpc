@@ -14,7 +14,7 @@ namespace XenoAtom.JsonRpc.Generators.Tests;
 /// <param name="others">The documents that it refers to by their address.</param>
 internal sealed class SchemaValidator(JsonElement root, IReadOnlyDictionary<string, JsonElement>? others = null)
 {
-    private static readonly HashSet<string> s_annotations = ["$id", "$schema", "$comment", "title", "description", "default", "examples", "definitions", "readOnly", "contentEncoding"];
+    private static readonly HashSet<string> s_annotations = ["$id", "$schema", "$comment", "title", "description", "default", "examples", "definitions", "readOnly", "contentEncoding", "deprecated"];
 
     /// <summary>
     /// Validates a value.
@@ -65,9 +65,12 @@ internal sealed class SchemaValidator(JsonElement root, IReadOnlyDictionary<stri
                 "minimum" => value.ValueKind != JsonValueKind.Number || value.GetDecimal() >= expected.GetDecimal(),
                 "maximum" => value.ValueKind != JsonValueKind.Number || value.GetDecimal() <= expected.GetDecimal(),
                 "exclusiveMinimum" => value.ValueKind != JsonValueKind.Number || value.GetDecimal() > expected.GetDecimal(),
-                "minLength" => value.ValueKind != JsonValueKind.String || value.GetString()!.Length >= expected.GetInt32(),
+                "minLength" => value.ValueKind != JsonValueKind.String || value.GetString()!.EnumerateRunes().Count() >= expected.GetInt32(),
                 "pattern" => value.ValueKind != JsonValueKind.String || Regex.IsMatch(value.GetString()!, expected.GetString()!, RegexOptions.ECMAScript),
                 "format" => value.ValueKind != JsonValueKind.String || HasFormat(expected.GetString()!, value.GetString()!),
+                "maxLength" => value.ValueKind != JsonValueKind.String || value.GetString()!.EnumerateRunes().Count() <= expected.GetInt32(),
+                "maxItems" => value.ValueKind != JsonValueKind.Array || value.GetArrayLength() <= expected.GetInt32(),
+                "maxProperties" => value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() <= expected.GetInt32(),
                 "minItems" => value.ValueKind != JsonValueKind.Array || value.GetArrayLength() >= expected.GetInt32(),
                 "uniqueItems" => value.ValueKind != JsonValueKind.Array || !expected.GetBoolean() || value.EnumerateArray().Select(static item => item.GetRawText()).Distinct().Count() == value.GetArrayLength(),
                 "required" => value.ValueKind != JsonValueKind.Object || expected.EnumerateArray().All(name => value.TryGetProperty(name.GetString()!, out _)),

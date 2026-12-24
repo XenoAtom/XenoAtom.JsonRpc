@@ -68,7 +68,7 @@ internal static class TransportPair
 
     public static async Task<(Stream Service, Stream Client)> CreateNamedPipeAsync()
     {
-        var name = $"XenoAtom.JsonRpc.{Guid.NewGuid():N}";
+        var name = $"JsonRpc.{Guid.NewGuid():N}"; // Short, because macOS allows 104 characters for the path of its socket, with the one of the temporary folder
         var service = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
         await Task.WhenAll(service.WaitForConnectionAsync(), client.ConnectAsync());

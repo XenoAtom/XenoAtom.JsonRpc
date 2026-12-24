@@ -258,3 +258,16 @@ internal sealed record DerivedTypeModel(string Code, string DiscriminatorJson);
 /// What the generator found in an interface: a contract, or errors.
 /// </summary>
 internal sealed record ContractResult(ContractModel? Contract, EquatableArray<DiagnosticModel> Diagnostics);
+
+/// <summary>
+/// The schema of a class with a <c>[JsonRpcSchema]</c>. It holds the finished document, because its size is checked before.
+/// </summary>
+/// <param name="Type">The class in C#, with <c>global::</c>.</param>
+/// <param name="Name">The name of the schema, for example <c>sample.clock.settings</c>.</param>
+/// <param name="Json">The document.</param>
+internal sealed record SchemaModel(string Type, string Name, string Json);
+
+/// <summary>
+/// What the generator found in a class: a schema, or errors.
+/// </summary>
+internal sealed record SchemaResult(SchemaModel? Schema, EquatableArray<DiagnosticModel> Diagnostics);

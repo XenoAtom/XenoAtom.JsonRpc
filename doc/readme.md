@@ -19,4 +19,5 @@ Start with the [quick start](../readme.md#-quick-start). Then read the first two
 2. [Connections](connections.md): serve and call a contract, and what happens when something goes wrong.
 3. [Transports](transports.md): connect two processes or two computers.
 4. [Contract files](contract-files.md): publish a contract and change it without breaking its clients.
-5. [Messages](messages.md): write the other side in another language.
+5. [Schemas of records](schemas.md): describe JSON that is not a message, such as the settings of a program.
+6. [Messages](messages.md): write the other side in another language.

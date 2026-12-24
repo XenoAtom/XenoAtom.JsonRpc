@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace XenoAtom.JsonRpc.Generators;
 
 /// <summary>
-/// Checks the classes that derive from <c>[JsonRpcContract]</c> and <c>[JsonRpcPermission]</c>. The generator reads the arguments where such an attribute is used, and cannot run its constructor.
+/// Checks the classes that derive from <c>[JsonRpcContract]</c>, <c>[JsonRpcSchema]</c> and <c>[JsonRpcPermission]</c>, and the properties with a <c>[JsonRpcSchemaKeyword]</c>. The generator reads the arguments where such an attribute is used, and cannot run its constructor.
 /// So a constructor that changes a value would have no effect. This is an error at the class, because a contract in another project only sees the compiled attribute.
 /// </summary>
 internal static class AttributeChecker
@@ -40,10 +40,17 @@ internal static class AttributeChecker
         var declaration = (ClassDeclarationSyntax)context.Node;
         var baseType = model.GetDeclaredSymbol(declaration, cancellationToken)?.BaseType;
         var isContract = Attributes.IsOrDerivesFrom(baseType, Attributes.Library, "JsonRpcContractAttribute");
-        if (!isContract && !Attributes.IsOrDerivesFrom(baseType, Attributes.Library, "JsonRpcPermissionAttribute")) return default;
+        var hasName = isContract || Attributes.IsOrDerivesFrom(baseType, Attributes.Library, "JsonRpcPermissionAttribute") || Attributes.IsOrDerivesFrom(baseType, Attributes.Library, "JsonRpcSchemaAttribute");
+        if (!hasName && !Attributes.IsOrDerivesFrom(baseType, "System", "Attribute")) return default;
 
         var diagnostics = new DiagnosticBag();
-        if (declaration.ParameterList is { } parameters)
+        foreach (var property in declaration.Members.OfType<PropertyDeclarationSyntax>().Where(static property => property is { AttributeLists.Count: > 0, Initializer: not null }))
+        {
+            if (model.GetDeclaredSymbol(property, cancellationToken) is { } symbol && IsKeyword(symbol))
+                diagnostics.Report(Diagnostics.KeywordWithInitialValue, property.Initializer!.GetLocation(), symbol.Name, declaration.Identifier.ValueText);
+        }
+
+        if (hasName && declaration.ParameterList is { } parameters)
         {
             var call = declaration.BaseList?.Types.FirstOrDefault() as PrimaryConstructorBaseTypeSyntax;
             CheckArguments(parameters, call?.ArgumentList, call is null ? null : model.GetSymbolInfo(call, cancellationToken).Symbol);
@@ -52,7 +59,7 @@ internal static class AttributeChecker
         foreach (var constructor in declaration.Members.OfType<ConstructorDeclarationSyntax>())
         {
             var call = constructor.Initializer;
-            CheckArguments(constructor.ParameterList, call?.ArgumentList, call is null ? null : model.GetSymbolInfo(call, cancellationToken).Symbol);
+            if (hasName) CheckArguments(constructor.ParameterList, call?.ArgumentList, call is null ? null : model.GetSymbolInfo(call, cancellationToken).Symbol);
             foreach (var node in constructor.DescendantNodes())
             {
                 var target = node switch
@@ -62,7 +69,8 @@ internal static class AttributeChecker
                     PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PostIncrementExpression or (int)SyntaxKind.PostDecrementExpression } change => change.Operand,
                     _ => null,
                 };
-                if (target is not null && model.GetSymbolInfo(target, cancellationToken).Symbol is IPropertySymbol property && Attributes.Is(property.ContainingType, Attributes.Library, "JsonRpcContractAttribute"))
+                if (target is not null && model.GetSymbolInfo(target, cancellationToken).Symbol is IPropertySymbol property &&
+                    (Attributes.Is(property.ContainingType, Attributes.Library, "JsonRpcContractAttribute") || Attributes.Is(property.ContainingType, Attributes.Library, "JsonRpcSchemaAttribute") || IsKeyword(property)))
                 {
                     diagnostics.Report(Diagnostics.PropertySetInConstructor, node.GetLocation(), declaration.Identifier.ValueText, property.Name);
                 }
@@ -85,6 +93,9 @@ internal static class AttributeChecker
             }
         }
     }
+
+    /// <summary>Gets whether the generator writes a property into a schema.</summary>
+    private static bool IsKeyword(IPropertySymbol property) => property.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, Attributes.Library, "JsonRpcSchemaKeywordAttribute"));
 
     /// <summary>Finds the argument for the parameter of the base with this name. The generator reads the parameter of a derived attribute in its place.</summary>
     private static ArgumentSyntax? FindArgument(ArgumentListSyntax? arguments, IMethodSymbol? called, string name)

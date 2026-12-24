@@ -10,7 +10,7 @@ using Microsoft.Build.Utilities;
 namespace XenoAtom.JsonRpc.Build;
 
 /// <summary>
-/// The MSBuild task of <c>XenoAtom.JsonRpc.targets</c>: writes the files that the source generators put into an assembly, and compares contracts with the published ones.
+/// The MSBuild task of <c>XenoAtom.JsonRpc.targets</c>: writes the files that the source generators put into an assembly, and compares contracts and schemas with the published ones.
 /// </summary>
 public sealed class WriteJsonRpcFiles : Task
 {
@@ -22,11 +22,11 @@ public sealed class WriteJsonRpcFiles : Task
     [Required]
     public string OutputFolder { get; set; } = "";
 
-    /// <summary>Gets or sets the folder with the published contracts.</summary>
+    /// <summary>Gets or sets the folder with the published contracts and schemas.</summary>
     [Required]
     public string ContractsFolder { get; set; } = "";
 
-    /// <summary>Gets or sets whether to write the published contracts.</summary>
+    /// <summary>Gets or sets whether to write the published contracts and schemas.</summary>
     public bool UpdateContracts { get; set; }
 
     /// <inheritdoc />

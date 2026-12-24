@@ -8,6 +8,8 @@ You can do three things with it:
 - [Get it from a running service](#rpcdiscover).
 - [Call a contract](#call-without-the-interface) for which you have no interface.
 
+For JSON files such as application settings, see [Schemas of records](schemas.md).
+
 ## Publish a contract
 
 ```sh
@@ -16,7 +18,7 @@ dotnet build -p:UpdateContracts=true
 
 This writes `contracts/sample.clock.openrpc.json` into the project. **Commit this file.** From then on, the contract is published, and each build compares the interface with the file. Before that, nothing is compared, and you can change everything.
 
-The command publishes the contracts of the project that is built, and not those of the projects that it references. For a solution, it publishes those of all its projects.
+The command publishes the contracts and the [schemas](schemas.md) of the project that is built, and not those of the projects that it references. For a solution, it publishes those of all its projects.
 
 ### Change a published contract
 
@@ -87,13 +89,13 @@ The methods of an [object](contracts.md#objects) count as those of the contract.
 
 | Property of the project | Default | Meaning |
 | :--- | :--- | :--- |
-| `UpdateContracts` | `false` | Writes the published contracts. Use it on the command line. |
-| `JsonRpcContractsFolder` | `contracts` | The folder with the published contracts |
+| `UpdateContracts` | `false` | Publishes contracts and schemas. Use it on the command line. |
+| `JsonRpcContractsFolder` | `contracts` | The folder for published contracts and schemas. |
 
-- The current description is always in `obj/…/jsonrpc/`, also for a contract that is not published.
-- A removed contract is only found when the folder is inside of the project, because several projects can share another one.
-- With several target frameworks, it is enough when one of them has the contract. A build of only one of them does not look for removed contracts.
-- Published contracts are not copied to the output of web and worker projects. Set `CopyToOutputDirectory="Always"` on the `Content` items to change this, or use a folder in `wwwroot`.
+- The current files are in `obj/…/jsonrpc/`, even before publication.
+- The build checks for removed contracts and schemas only when the folder is inside the project. Several projects may share an external folder.
+- In a project with several target frameworks, a contract or schema only needs to exist in one of them. A build of a single framework skips the removal check.
+- Published contracts and schemas are not copied to the output of web and worker projects. Set `CopyToOutputDirectory="Always"` on the `Content` items to change this, or use a folder in `wwwroot`.
 - A project that references the library by its path, and not as a package, imports `buildTransitive/XenoAtom.JsonRpc.targets` itself, as [HelloRpc](../samples/HelloRpc/HelloRpc.csproj) does.
 
 ## In the program

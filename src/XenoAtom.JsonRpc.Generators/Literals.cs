@@ -63,6 +63,11 @@ internal static class Literals
         };
     }
 
+    /// <summary>Checks that a keyword can use names for all its enum values, including those in an array.</summary>
+    public static bool HasUnnamedEnum(TypedConstant constant) =>
+        !constant.IsNull && (constant.Kind == TypedConstantKind.Array ? constant.Values.Any(HasUnnamedEnum) :
+            constant.Kind == TypedConstantKind.Enum && constant.Type is INamedTypeSymbol type && FindField(type, constant.Value) is null);
+
     /// <summary>
     /// Gets the default value of a parameter, which can have any type that a contract allows.
     /// </summary>
@@ -141,6 +146,38 @@ internal static class Literals
         byte or sbyte or short or ushort or int or uint or long or ulong or decimal => Convert.ToString(value, CultureInfo.InvariantCulture),
         _ => null,
     };
+
+    /// <summary>
+    /// Gets a constant in JSON after its conversion to the type of its property: <c>double Size = 5</c> has an <see cref="int"/> in the source.
+    /// </summary>
+    /// <returns>The JSON, or null when JSON has no text for the value, or when the type cannot have it, which the compiler reports.</returns>
+    public static string? ToJson(object value, TypeShape shape)
+    {
+        try
+        {
+            object? converted = shape switch
+            {
+                TypeShape.Boolean => value as bool?,
+                TypeShape.Byte => Convert.ToByte(value, CultureInfo.InvariantCulture),
+                TypeShape.SByte => Convert.ToSByte(value, CultureInfo.InvariantCulture),
+                TypeShape.Int16 => Convert.ToInt16(value, CultureInfo.InvariantCulture),
+                TypeShape.UInt16 => Convert.ToUInt16(value, CultureInfo.InvariantCulture),
+                TypeShape.Int32 => Convert.ToInt32(value, CultureInfo.InvariantCulture),
+                TypeShape.UInt32 => Convert.ToUInt32(value, CultureInfo.InvariantCulture),
+                TypeShape.Int64 => Convert.ToInt64(value, CultureInfo.InvariantCulture),
+                TypeShape.UInt64 => Convert.ToUInt64(value, CultureInfo.InvariantCulture),
+                TypeShape.Single => Convert.ToSingle(value is char c ? (int)c : value, CultureInfo.InvariantCulture),
+                TypeShape.Double => Convert.ToDouble(value is char c ? (int)c : value, CultureInfo.InvariantCulture),
+                TypeShape.Decimal => Convert.ToDecimal(value is char c ? (int)c : value, CultureInfo.InvariantCulture),
+                _ => null,
+            };
+            return shape == TypeShape.String ? value is string text ? ToJson(text) : null : converted is null ? null : ToJson(converted);
+        }
+        catch (Exception exception) when (exception is InvalidCastException or OverflowException or FormatException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Gets the default value of a type in JSON, or null for a reference type, which has none.</summary>
     private static string? GetDefaultJson(TypeReference type) => type.Shape switch

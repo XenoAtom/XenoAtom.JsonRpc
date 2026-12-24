@@ -427,6 +427,17 @@ public sealed class DiagnosticTests
             """);
     }
 
+    /// <summary>An IDE gives the source of another project that it has open, so the context has syntax that does not belong to this one.</summary>
+    [TestMethod]
+    public void ContextOfAProjectThatIsOpen()
+    {
+        var library = GeneratorHost.Generate(GeneratorHost.Compile(GeneratorHost.ContextOptions + " [JsonSerializable(typeof(int))] public sealed partial class FarJson : JsonSerializerContext;").WithAssemblyName("Library")).Output;
+
+        var message = GeneratorHost.ExpectErrors([library.ToMetadataReference()], $$"""[{|JRPC007:JsonRpcContract("test", 1, Json = typeof(FarJson))|}] public interface IContract { Task SetAsync(State state, {{Token}}); } public sealed record State(int Value);""").Single();
+
+        Assert.Contains("add [JsonSerializable(typeof(State))] to 'FarJson'", message);
+    }
+
     [TestMethod]
     public void OtherContractsAreStillGenerated()
     {

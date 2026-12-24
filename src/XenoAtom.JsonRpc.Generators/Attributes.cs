@@ -45,6 +45,16 @@ internal static class Attributes
     public static IEnumerable<AttributeData> FindAll(ISymbol symbol, string name) =>
         symbol.GetAttributes().Where(attribute => IsOrDerivesFrom(attribute.AttributeClass, Library, name));
 
+    /// <summary>
+    /// Gets the attributes of a type that this declaration of it has to read: a partial type has several declarations, and only the one with the first attribute counts.
+    /// </summary>
+    /// <returns>All such attributes of the type, or none when another declaration reads them, or when the compiler reports the first one, for example while its arguments are typed.</returns>
+    public static AttributeData[] FindAt(SyntaxNode declaration, ISymbol symbol, string name)
+    {
+        var attributes = FindAll(symbol, name).ToArray();
+        return attributes.Length > 0 && attributes[0] is { AttributeConstructor: not null, ApplicationSyntaxReference: { } reference } && reference.SyntaxTree == declaration.SyntaxTree && declaration.Span.Contains(reference.Span) ? attributes : [];
+    }
+
     /// <summary>Gets an attribute of <c>System.Text.Json.Serialization</c>.</summary>
     public static AttributeData? FindJson(ISymbol symbol, string name) =>
         symbol.GetAttributes().FirstOrDefault(attribute => Is(attribute.AttributeClass, JsonSerialization, name));

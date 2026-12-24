@@ -69,9 +69,32 @@ public sealed class IncrementalTests
         public class TeamContractAttribute : AcmeContractAttribute { public TeamContractAttribute(string name, int version) : base(name: name, 1) { this.Minor = 1; } }
         """;
 
+    private const string Settings = """
+        /// <summary>The settings.</summary>
+        [Settings("sample.clock.settings", Risk.Reboots, Json = typeof(SettingsJson))]
+        public sealed record Settings
+        {
+            /// <summary>The size.</summary>
+            [System.ComponentModel.DataAnnotations.Range(1, 9)] public int Size { get; init; } = Default;
+            public const int Default = 5;
+            /// <summary>The old size.</summary>
+            [ReplacedBy(nameof(Size))] public int Length { get; init; }
+            /// <summary>The names.</summary>
+            [MaxCount(4), TextFormat(TextFormat.Address), System.ComponentModel.DataAnnotations.StringLength(9, MinimumLength = 1)] public string[] Names { get; init; } = [];
+            /// <summary>The alarms.</summary>
+            public Dictionary<string, Alarm> Alarms { get; init; } = [];
+        }
+        /// <summary>An alarm.</summary>
+        /// <param name="Time">The time.</param>
+        public sealed record Alarm(string Time) { /** <summary>The tone.</summary> */ public Tone? Tone { get; init; } }
+        public enum Tone { /** <summary>Low.</summary> */ Low, /** <summary>High.</summary> */ High }
+        """;
+
+    private static readonly string s_settingsContext = SchemaTests.Attributes + SchemaTests.Context();
+
     private const string Other = "public class Other { public int Method() { return 1; } }";
 
-    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.NameStep, JsonRpcGenerator.DiagnosticStep, JsonRpcGenerator.AttributeStep];
+    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.NameStep, JsonRpcGenerator.DiagnosticStep, JsonRpcGenerator.AttributeStep, JsonRpcGenerator.SchemaResultStep, JsonRpcGenerator.SchemaStep, JsonRpcGenerator.SchemaNameStep];
 
     /// <summary>Runs the generator before and after an edit in the file with a text.</summary>
     private static (GeneratorRunResult Before, GeneratorRunResult After) Edit(string[] sources, string text, string replacement)
@@ -110,11 +133,12 @@ public sealed class IncrementalTests
     [DataRow("Method() => 1;", "Method() => 1 + 1 + 1; // Moves the contract", DisplayName = "Method body before the contract in its file")]
     [DataRow("public interface IClock", "\n\n\npublic interface IClock", DisplayName = "White space in the contract")]
     [DataRow("public interface IAlarm", "\n\n\npublic interface IAlarm", DisplayName = "White space in an object of the contract")]
+    [DataRow("public sealed record Settings", "\n\n\npublic sealed record Settings", DisplayName = "White space in a schema")]
     public void EditThatChangesNoContract(string text, string replacement)
     {
-        var (before, after) = Edit([Contract, Types, Context, Other], text, replacement);
+        var (before, after) = Edit([Contract, Types, Context, Settings, s_settingsContext, Other], text, replacement);
 
-        Assert.HasCount(1, before.GeneratedSources);
+        Assert.HasCount(2, before.GeneratedSources);
         Assert.IsEmpty(before.Diagnostics);
         AssertNothingChanged(before, after);
     }
@@ -184,6 +208,28 @@ public sealed class IncrementalTests
     }
 
     [TestMethod]
+    [DataRow("<summary>The tone.</summary>", "<summary>The tone of it.</summary>")]
+    [DataRow("<summary>Low.</summary>", "<summary>Deep.</summary>")]
+    [DataRow("Default = 5", "Default = 6")]
+    [DataRow("Range(1, 9)", "Range(1, 8)")]
+    [DataRow("nameof(Size)", "nameof(Names)")]
+    [DataRow("Risk.Reboots", "Risk.None")]
+    [DataRow("\"x-risk\"", "\"x-danger\"")]
+    [DataRow("string Time", "string Time = \"\"")]
+    public void EditOfARecordUpdatesOnlyItsSchema(string text, string replacement)
+    {
+        var (before, after) = Edit([Contract, Types, Context, Settings, s_settingsContext], text, replacement);
+
+        Assert.IsEmpty(after.Diagnostics);
+        CollectionAssert.AreEqual(new[] { IncrementalStepRunReason.Modified }, GetReasons(after, JsonRpcGenerator.SchemaStep).ToArray());
+        Assert.HasCount(2, after.GeneratedSources);
+        Assert.AreNotSame(GetFile(before, "schema"), GetFile(after, "schema"));
+        Assert.AreSame(GetFile(before, "IClock"), GetFile(after, "IClock"));
+
+        static object GetFile(GeneratorRunResult result, string name) => result.GeneratedSources.Single(source => source.HintName.Contains(name, StringComparison.Ordinal)).SourceText;
+    }
+
+    [TestMethod]
     public void MistakeInAnotherFileRemovesTheContractAndItsCorrectionAddsItAgain()
     {
         var compilation = GeneratorHost.Compile(Contract, Types, Context);
@@ -213,7 +259,7 @@ public sealed class IncrementalTests
     [TestMethod]
     public void ModelsHoldNothingOfTheCompiler()
     {
-        var result = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.Compile(Contract, Types, Context + "[JsonRpcContract(\"\", 1)] public interface IBroken { }", OwnAttributes)).GetRunResult().Results[0];
+        var result = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.Compile(Contract, Types, Context + "[JsonRpcContract(\"\", 1)] public interface IBroken { }", OwnAttributes, Settings, s_settingsContext, "[JsonRpcSchema(\"\")] public sealed record Broken;")).GetRunResult().Results[0];
 
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
         foreach (var step in s_steps)
@@ -244,9 +290,11 @@ public sealed class IncrementalTests
     }
 
     [TestMethod]
-    public void HalfTypedCodeNeverThrows()
+    [DataRow(false, DisplayName = "Contract")]
+    [DataRow(true, DisplayName = "Schema")]
+    public void HalfTypedCodeNeverThrows(bool isSchema)
     {
-        var source = Contract + "\n" + OwnAttributes + "\n" + Types + "\n" + Context;
+        var source = isSchema ? Settings + "\n" + s_settingsContext : Contract + "\n" + OwnAttributes + "\n" + Types + "\n" + Context;
         var tokens = GeneratorHost.Parse(source, "Source.cs").GetRoot().DescendantTokens().Where(static token => token.Span.Length > 0).Select(static token => token.Span).ToArray();
         var original = GeneratorHost.Compile(source);
         Assert.IsGreaterThan(250, tokens.Length);
