@@ -5,6 +5,7 @@
 using System.Buffers;
 using System.Buffers.Text;
 using System.Diagnostics;
+using System.Numerics;
 
 namespace XenoAtom.JsonRpc;
 
@@ -17,6 +18,9 @@ namespace XenoAtom.JsonRpc;
 /// <param name="attachments">What the JSON refers to, or <see langword="null"/>.</param>
 internal readonly struct MessageBuffer(byte[] array, int start, int end, MessageAttachments? attachments = null)
 {
+    /// <summary>The place of a message in a queue, which has up to twice as many places as it needs, and the header of the array.</summary>
+    private const int Overhead = 104;
+
     /// <summary>The space for the beginning of a call.</summary>
     internal const int MaxPrefixLength = 48;
 
@@ -31,6 +35,9 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end, Message
     internal int Length => end - start;
 
     internal ReadOnlyMemory<byte> Memory => Array.AsMemory(start, end - start);
+
+    /// <summary>Gets the memory that the message holds while it waits.</summary>
+    internal int HeldBytes => Array.Length + Overhead + (Attachments?.HeldBytes ?? 0);
 
     /// <summary>Writes the beginning of a call.</summary>
     /// <param name="id">The id, or <see langword="null"/> for a notification.</param>
@@ -58,6 +65,28 @@ internal readonly struct MessageBuffer(byte[] array, int start, int end, Message
         Array.AsSpan(MaxPrefixLength, end - MaxPrefixLength).CopyTo(copy.AsSpan(MaxPrefixLength));
         return new MessageBuffer(copy, 0, end, Attachments);
     }
+
+    /// <summary>Moves an answer that has to wait into an array that fits. <see cref="MessageWriter"/> begins with 1 KiB, and most answers are much smaller.</summary>
+    internal MessageBuffer Fit()
+    {
+        if (!IsTooLargeFor(Length)) return this;
+        var array = ArrayPool<byte>.Shared.Rent(Length);
+        Memory.Span.CopyTo(array);
+        ReleaseBuffer();
+        return new MessageBuffer(array, 0, Length, Attachments);
+    }
+
+    /// <summary>Does the same as <see cref="Fit"/> for a call, which keeps the space for its beginning.</summary>
+    internal MessageBuffer FitCall()
+    {
+        if (!IsTooLargeFor(end)) return this;
+        var copy = Copy();
+        ReleaseBuffer();
+        return copy;
+    }
+
+    /// <summary>Gets whether the pool has a smaller array for a length. Their sizes are powers of two.</summary>
+    private bool IsTooLargeFor(int length) => BitOperations.RoundUpToPowerOf2((uint)length) < (uint)Array.Length;
 
     /// <summary>Gets the content of a call without its beginning, to keep it for longer.</summary>
     internal byte[] ToArray() => Array.AsSpan(MaxPrefixLength, end - MaxPrefixLength).ToArray();
