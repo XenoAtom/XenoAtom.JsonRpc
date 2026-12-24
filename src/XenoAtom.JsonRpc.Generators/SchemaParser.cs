@@ -131,13 +131,12 @@ internal sealed class SchemaParser
 
         if (definition.Documentation.Length == 0) ReportDescription(type, type.Name);
         var node = new SchemaNode(TypeShape.Object) { Description = definition.Documentation };
-        ReadAttributes(node, type, GetSchemaAttributes(type), level);
+        ReadAttributes(node, type, GetSchemaAttributes(type));
         var properties = TypeChecker.GetProperties(TypeChecker.GetAllProperties(type));
         foreach (var model in definition.Properties)
         {
             _cancellationToken.ThrowIfCancellationRequested();
-            var property = properties.First(property => property.Name == model.Name);
-            if (ParseProperty(property, model, level) is { } value) node.Members.Add(new SchemaMember(model.JsonName, value, model.IsRequired));
+            if (ParseProperty(properties, model, level) is { } value) node.Members.Add(new SchemaMember(model.JsonName, value, model.IsRequired));
         }
 
         return node;
@@ -145,8 +144,9 @@ internal sealed class SchemaParser
 
     private void ReportDescription(ISymbol symbol, string name) => _diagnostics.Report(Diagnostics.MissingDescription, symbol, name, _name);
 
-    private SchemaNode? ParseProperty(IPropertySymbol property, PropertyModel model, int level)
+    private SchemaNode? ParseProperty(List<IPropertySymbol> properties, PropertyModel model, int level)
     {
+        var property = properties.First(property => property.Name == model.Name);
         if (model.Documentation.Length == 0) ReportDescription(property, property.Name);
         if (ParseType(property.Type, model.Type, property, model.Documentation, level) is not { } node) return null;
 
@@ -159,7 +159,7 @@ internal sealed class SchemaParser
         }
 
         var parameter = GetParameter(property);
-        ReadAttributes(node, property, GetPropertyAttributes(property, parameter), level);
+        ReadAttributes(node, property, GetSchemaAttributes(property, parameter), level == 1 ? properties : null);
         if (model.IsRequired)
         {
             if (level == 1) ReportDefault(property, $"it is required, but the root record '{_record.Name}' must accept an empty JSON object");
@@ -337,12 +337,17 @@ internal sealed class SchemaParser
     }
 
     // ------------------------------------------------------------------------------------------------------------------
-    // Limits and keywords
+    // Limits, keywords and replacements
 
-    // Roslyn returns only directly declared attributes. Follow the inheritance rules for limits and keywords.
-    private static IEnumerable<AttributeData> GetSchemaAttributes(ISymbol owner)
+    // An override can itself be positional. Include its parameter each time we follow the chain of overrides.
+    private IEnumerable<AttributeData> GetSchemaAttributes(ISymbol owner) =>
+        GetSchemaAttributes(owner, owner is IPropertySymbol property ? GetParameter(property) : null);
+
+    // Roslyn returns only directly declared attributes. A positional parameter can override an inherited attribute just as its property can.
+    private IEnumerable<AttributeData> GetSchemaAttributes(ISymbol owner, IParameterSymbol? parameter)
     {
         var declared = owner.GetAttributes();
+        if (parameter is not null) declared = declared.AddRange(parameter.GetAttributes());
         foreach (var attribute in declared) yield return attribute;
 
         ISymbol? parent = owner switch
@@ -366,14 +371,11 @@ internal sealed class SchemaParser
         }
     }
 
-    /// <summary>Gets the attributes of a property. In a positional record, <c>[Range(1, 5)] int Size</c> puts the attribute on the parameter.</summary>
-    private static IEnumerable<AttributeData> GetPropertyAttributes(IPropertySymbol property, IParameterSymbol? parameter) =>
-        parameter is null ? GetSchemaAttributes(property) : GetSchemaAttributes(property).Concat(parameter.GetAttributes());
-
     /// <summary>
     /// Reads the attributes of a property, or of the record itself.
+    /// Only a property of the root record has a list of possible replacements.
     /// </summary>
-    private void ReadAttributes(SchemaNode node, ISymbol owner, IEnumerable<AttributeData> attributes, int level)
+    private void ReadAttributes(SchemaNode node, ISymbol owner, IEnumerable<AttributeData> attributes, List<IPropertySymbol>? rootProperties = null)
     {
         // A limit of a list counts for each of its values
         var value = node.Shape == TypeShape.List ? node.Element! : node;
@@ -385,7 +387,7 @@ internal sealed class SchemaParser
             if (IsReplacedBy(attribute) || Attributes.Is(type, Attributes.Library, "MaxCountAttribute") || Attributes.IsOrDerivesFrom(type, DataAnnotations, "ValidationAttribute"))
             {
                 if (!seen.Add(type.MetadataName)) ReportLimit(attribute, owner, "set it on either the property or its parameter, not both");
-                else if (IsReplacedBy(attribute)) ReadReplacedBy(attribute, owner, node, level);
+                else if (IsReplacedBy(attribute)) ReadReplacedBy(attribute, owner, node, rootProperties);
                 else if (Attributes.Is(type, Attributes.Library, "MaxCountAttribute")) ReadMaxCount(attribute, owner, node);
                 else if (Attributes.Is(type, DataAnnotations, "RangeAttribute")) ReadRange(attribute, owner, value);
                 else if (Attributes.Is(type, DataAnnotations, "StringLengthAttribute")) ReadStringLength(attribute, owner, value);
@@ -399,16 +401,17 @@ internal sealed class SchemaParser
     private static bool IsReplacedBy(AttributeData attribute) => Attributes.Is(attribute.AttributeClass, Attributes.Library, "ReplacedByAttribute");
 
     /// <summary>Finds the property that replaces another one. It must be the newest one, so that a reader needs only one step from each old member to the new one.</summary>
-    private void ReadReplacedBy(AttributeData attribute, ISymbol owner, SchemaNode node, int level)
+    private void ReadReplacedBy(AttributeData attribute, ISymbol owner, SchemaNode node, List<IPropertySymbol>? rootProperties)
     {
         var argument = attribute.ConstructorArguments.FirstOrDefault();
         if (argument.Kind == TypedConstantKind.Error) return; // The compiler reports it
-        var name = argument.Value as string;
-        if (level > 1) ReportLimit(attribute, owner, $"it is only for a property of the root record '{_record.Name}'");
+        var name = Attributes.GetValue(argument) as string;
+        if (rootProperties is null) ReportLimit(attribute, owner, $"it is only for a property of the root record '{_record.Name}'");
+        else if (string.IsNullOrEmpty(name)) ReportLimit(attribute, owner, $"use the C# name of a public property in the schema of '{_record.Name}'");
         else if (name == owner.Name) ReportLimit(attribute, owner, "a property cannot replace itself");
-        else if (TypeChecker.GetProperties(TypeChecker.GetAllProperties(_record)).FirstOrDefault(property => property.Name == name) is not { } target)
-            ReportLimit(attribute, owner, $"the JSON of '{_record.Name}' has no property '{name}'. Use the C# name of a public property without [JsonIgnore]");
-        else if (GetPropertyAttributes(target, GetParameter(target)).Any(IsReplacedBy)) ReportLimit(attribute, owner, $"'{name}' is replaced too. Use the name of the newest property");
+        else if (rootProperties.FirstOrDefault(property => property.Name == name) is not { } target)
+            ReportLimit(attribute, owner, $"'{name}' is not the C# name of a public property in the schema of '{_record.Name}'");
+        else if (GetSchemaAttributes(target).Any(IsReplacedBy)) ReportLimit(attribute, owner, $"'{name}' is replaced too. Use the name of the newest property");
         else node.ReplacedBy = Attributes.GetJsonName(target);
     }
 

@@ -9,12 +9,13 @@ namespace XenoAtom.JsonRpc.Generators;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Projects commit this document, and <c>SchemaComparer</c> of XenoAtom.JsonRpc.Build compares it with the one of a later build, also of a later version of this library.
-/// So the schema of a type must never change. There, each keyword of a member that begins with <c>x-</c> is a part of its type, unless that class knows it. So a new one that is written here must be known there first.
+/// Projects commit this document. The build compares it with the output of later builds, even across versions of this library.
+/// By default, <c>SchemaComparer</c> treats every <c>x-</c> keyword of a member as part of its type.
+/// Teach it about new annotations before writing them here.
 /// </para>
 /// <para>
-/// The document has <c>x-enum-descriptions</c>, the comments of the values of an enum, <c>x-replaced-by</c>, the member that replaces another one, and the keywords of <c>[JsonRpcSchemaKeyword]</c>, which are not in JSON Schema.
-/// Beside <c>x-replaced-by</c>, it has <c>deprecated</c> of a later draft, which editors know.
+/// The generator reserves <c>x-enum-descriptions</c> for enum documentation and <c>x-replaced-by</c> for the JSON name of a replacement.
+/// It also writes <c>deprecated</c> from a later draft for editors that recognize it.
 /// </para>
 /// </remarks>
 internal static class SchemaWriter

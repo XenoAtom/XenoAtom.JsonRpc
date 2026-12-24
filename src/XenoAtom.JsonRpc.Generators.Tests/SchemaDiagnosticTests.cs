@@ -298,16 +298,16 @@ public sealed class SchemaDiagnosticTests
 
     [TestMethod]
     [DataRow("nameof(X)", "a property cannot replace itself")]
-    [DataRow("\"Missing\"", "the JSON of 'Settings' has no property 'Missing'")]
-    [DataRow("\"other\"", "the JSON of 'Settings' has no property 'other'")] // The name in JSON
-    [DataRow("nameof(Ignored)", "the JSON of 'Settings' has no property 'Ignored'")]
-    [DataRow("nameof(InheritedIgnored)", "the JSON of 'Settings' has no property 'InheritedIgnored'")]
-    [DataRow("nameof(OverriddenIgnored)", "the JSON of 'Settings' has no property 'OverriddenIgnored'")]
-    [DataRow("nameof(Internal)", "the JSON of 'Settings' has no property 'Internal'")]
-    [DataRow("nameof(Static)", "the JSON of 'Settings' has no property 'Static'")]
-    [DataRow("nameof(Method)", "the JSON of 'Settings' has no property 'Method'")]
-    [DataRow("\"\"", "the JSON of 'Settings' has no property ''")]
-    [DataRow("null!", "the JSON of 'Settings' has no property ''")]
+    [DataRow("\"Missing\"", "'Missing' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("\"other\"", "'other' is not the C# name of a public property in the schema of 'Settings'")] // The name in JSON
+    [DataRow("nameof(Ignored)", "'Ignored' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("nameof(InheritedIgnored)", "'InheritedIgnored' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("nameof(OverriddenIgnored)", "'OverriddenIgnored' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("nameof(Internal)", "'Internal' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("nameof(Static)", "'Static' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("nameof(Method)", "'Method' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("\"\"", "use the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("null!", "use the C# name of a public property in the schema of 'Settings'")]
     [DataRow("nameof(Old)", "'Old' is replaced too. Use the name of the newest property")]
     [DataRow("nameof(InheritedOld)", "'InheritedOld' is replaced too. Use the name of the newest property")]
     [DataRow("nameof(PositionalOld)", "'PositionalOld' is replaced too. Use the name of the newest property")]
@@ -341,6 +341,26 @@ public sealed class SchemaDiagnosticTests
             }
             """, SchemaTests.Context()).Single();
         Assert.StartsWith($"[ReplacedBy] is invalid on 'X': {expected}", message);
+    }
+
+    [TestMethod]
+    public void IgnoredVirtualPropertyAlsoHidesTheVirtualPropertyOfTheSameType()
+    {
+        GeneratorHost.ExpectErrors("""
+            public record Base
+            {
+                /// <summary>The base property.</summary>
+                public virtual int Hidden { get; init; }
+            }
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public record Settings : Base
+            {
+                /// <summary>The old value.</summary>
+                [{|JRPC016:ReplacedBy(nameof(Hidden))|}] public int Old { get; init; }
+                [JsonIgnore] public new virtual int Hidden { get; init; }
+            }
+            """, SchemaTests.Context());
     }
 
     [TestMethod]

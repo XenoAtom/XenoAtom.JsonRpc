@@ -367,6 +367,47 @@ public sealed class SchemaTests
         Assert.IsEmpty(new SchemaValidator(schema.RootElement).Validate(JsonElement.Parse("""{"old":"a","older":1,"list":["b"]}""")));
     }
 
+    [TestMethod]
+    public void PositionalOverrideCanChangeTheReplacement()
+    {
+        using var schema = JsonDocument.Parse(Describe(Usings + """
+            public abstract record Base
+            {
+                [ReplacedBy(nameof(Next)), Range(1, 5)] public abstract int Old { get; init; }
+                /// <summary>The first replacement.</summary>
+                public int Next { get; init; }
+            }
+            /// <summary>The settings.</summary>
+            /// <param name="Old">The old value.</param>
+            /// <param name="Newest">The new value.</param>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings([ReplacedBy(nameof(Settings.Newest)), Range(1, 9)] int Old = 2, int Newest = 3) : Base;
+            """, Context()));
+        var old = schema.RootElement.GetProperty("properties").GetProperty("old");
+        Assert.AreEqual("newest", old.GetProperty("x-replaced-by").GetString());
+        Assert.AreEqual(9, old.GetProperty("maximum").GetInt32());
+    }
+
+    [TestMethod]
+    public void OverrideInheritsTheMarkOfAPositionalParameter()
+    {
+        using var schema = JsonDocument.Parse(Describe(Usings + """
+            public abstract record Base { public abstract int Old { get; init; } }
+            /// <param name="Next">The new value.</param>
+            public record Middle([ReplacedBy(nameof(Middle.Next)), Range(1, 9)] int Old = 2, int Next = 3) : Base;
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings : Middle
+            {
+                /// <summary>The old value.</summary>
+                public override int Old { get; init; } = 2;
+            }
+            """, Context()));
+        var old = schema.RootElement.GetProperty("properties").GetProperty("old");
+        Assert.AreEqual("next", old.GetProperty("x-replaced-by").GetString());
+        Assert.AreEqual(9, old.GetProperty("maximum").GetInt32());
+    }
+
     /// <summary>A base class of the project, a class without <c>record</c>, a partial one, and a schema without a member.</summary>
     [TestMethod]
     public void OtherClasses()
