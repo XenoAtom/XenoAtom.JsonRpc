@@ -220,6 +220,22 @@ public sealed class GeneratedFileWriterTests
     }
 
     [TestMethod]
+    public void WithdrawingAReplacementRestoresTheRemovalCheck()
+    {
+        const string members = "public int Size { get; init; } /** <summary>The length.</summary> */ public int Length { get; init; }";
+        var marked = DescribeSettings("[ReplacedBy(nameof(Length))] " + members);
+        var unmarked = DescribeSettings(members);
+        var removed = DescribeSettings("public int Length { get; init; }");
+        var path = Path.Combine(Contracts, Schema);
+
+        Assert.IsEmpty(Write(true, (Schema, marked)));
+        CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, unmarked)));
+        Assert.IsEmpty(Write(true, (Schema, unmarked)));
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, removed)));
+        Assert.AreEqual(unmarked, File.ReadAllText(path));
+    }
+
+    [TestMethod]
     public void SchemaOfAnotherGeneratorIsNotCompared()
     {
         const string other = """{"$schema":"http://json-schema.org/draft-07/schema#","title":"other","type":"object","properties":{},"additionalProperties":false}""";

@@ -101,6 +101,7 @@ public sealed class SchemaComparerTests
     [DataRow("Risk.None", "Risk.None, IsLive = true", "compatible: the record has 'x-live' true and had no 'x-live'")]
     [DataRow(", TextFormat(TextFormat.Address)", ", TextFormat(TextFormat.HardwareAddress)", "breaking: 'name' has 'x-format' \"HardwareAddress\" and had 'x-format' \"Address\"")]
     [DataRow(", TextFormat(TextFormat.Address)", "", "breaking: 'name' has no 'x-format' and had 'x-format' \"Address\"")]
+    [DataRow("TextFormat(TextFormat.Address)", "ReplacedBy(nameof(Note))", "compatible: 'name' is now replaced by 'note'", "breaking: 'name' has no 'x-format' and had 'x-format' \"Address\"")]
     [DataRow("MaxCount(4)", "MaxCount(4), TextFormat(TextFormat.Address)", "breaking: 'texts/*' has 'x-format' \"Address\" and had no 'x-format'")]
     [DataRow(", KeyFormat(TextFormat.Address)", "", "breaking: 'parts' has no 'x-key-format' and had 'x-key-format' \"Address\"")]
     // No change
@@ -113,11 +114,11 @@ public sealed class SchemaComparerTests
         CollectionAssert.AreEqual(expected, Compare(s_published.Value, Change(text, replacement)));
     }
 
-    /// <summary>A member that is published as replaced can go away, and nothing else about it changes. The mark does not count when it is new too.</summary>
+    /// <summary>Only a published mark allows removal. It does not allow changes that would otherwise break existing files.</summary>
     [TestMethod]
-    [DataRow("", "[ReplacedBy(nameof(Size))]", "compatible: 'count' is replaced by 'size' and was not")]
-    [DataRow("[ReplacedBy(nameof(Size))]", "[ReplacedBy(nameof(Factor))]", "compatible: 'count' is replaced by 'factor' and was replaced by 'size'")]
-    [DataRow("[ReplacedBy(nameof(Size))]", "", "compatible: 'count' is not replaced and was replaced by 'size'")]
+    [DataRow("", "[ReplacedBy(nameof(Size))]", "compatible: 'count' is now replaced by 'size'")]
+    [DataRow("[ReplacedBy(nameof(Size))]", "[ReplacedBy(nameof(Factor))]", "compatible: 'count' is now replaced by 'factor' instead of 'size'")]
+    [DataRow("[ReplacedBy(nameof(Size))]", "", "compatible: 'count' is no longer marked as replaced by 'size'")]
     [DataRow("[ReplacedBy(nameof(Size))]", "[ReplacedBy(nameof(Size))]")]
     [DataRow("[ReplacedBy(nameof(Size))]", "[JsonIgnore]", "compatible: 'count' is gone and was replaced by 'size'")]
     [DataRow("", "[JsonIgnore]", "breaking: 'count' is gone")]
@@ -134,7 +135,7 @@ public sealed class SchemaComparerTests
     {
         const string count = "public long Count";
         var published = Change(count, $"[ReplacedBy(nameof(Size))] {count}");
-        CollectionAssert.AreEqual(new[] { "compatible: 'count' is not replaced and was replaced by 'size'", "breaking: 'count' has the type 'string' and had 'integer, format int64'" }, Compare(published, Change(count, "public string? Count")));
+        CollectionAssert.AreEqual(new[] { "compatible: 'count' is no longer marked as replaced by 'size'", "breaking: 'count' has the type 'string' and had 'integer, format int64'" }, Compare(published, Change(count, "public string? Count")));
 
         var withoutBoth = Describe(Source.Replace(count, $"[JsonIgnore] {count}").Replace("[Range(1, 9)] public int Size", "[JsonIgnore] public int Size"));
         CollectionAssert.AreEqual(new[] { "breaking: 'size' is gone", "compatible: 'count' is gone and was replaced by 'size'" }, Compare(published, withoutBoth));
@@ -155,12 +156,39 @@ public sealed class SchemaComparerTests
     [TestMethod]
     [DataRow("null")]
     [DataRow("5")]
+    [DataRow("\"missing\"")]
+    [DataRow("\"count\"")]
     public void DamagedMarkDoesNotAllowARemoval(string name)
     {
         const string count = "public long Count";
         var published = Change(count, $"[ReplacedBy(nameof(Size))] {count}");
         Assert.Contains("\"x-replaced-by\": \"size\"", published);
         Assert.AreEqual("JRPC103", PublishedSchema.Check(published.Replace("\"x-replaced-by\": \"size\"", $"\"x-replaced-by\": {name}"), Change(count, $"[JsonIgnore] {count}")).Single().Code);
+    }
+
+    [TestMethod]
+    public void ChainOfReplacementsDoesNotAllowARemoval()
+    {
+        const string count = "public long Count";
+        var published = Change(count, $"[ReplacedBy(nameof(Size))] {count}");
+        const string size = "\"description\": \"The size.\",";
+        Assert.Contains(size, published);
+        var chain = published.Replace(size, size + " \"deprecated\": true, \"x-replaced-by\": \"factor\",");
+        var current = Describe(Source.Replace(count, $"[JsonIgnore] {count}").Replace("public int Size", "[ReplacedBy(nameof(Factor))] public int Size"));
+
+        // The target may be replaced when the old member goes away, but not in the same schema as the old mark.
+        Assert.AreEqual("JRPC102", PublishedSchema.Check(published, current).Single().Code);
+        Assert.AreEqual("JRPC103", PublishedSchema.Check(chain, current).Single().Code);
+    }
+
+    [TestMethod]
+    public void DeprecatedAloneDoesNotAllowARemoval()
+    {
+        const string count = "\"description\": \"The count.\",";
+        Assert.Contains(count, s_published.Value);
+        var published = s_published.Value.Replace(count, count + " \"deprecated\": true,");
+        Assert.IsEmpty(Compare(published, s_published.Value));
+        CollectionAssert.AreEqual(new[] { "breaking: 'count' is gone" }, Compare(published, Change("public long Count", "[JsonIgnore] public long Count")));
     }
 
     [TestMethod]

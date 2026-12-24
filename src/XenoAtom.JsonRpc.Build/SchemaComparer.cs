@@ -10,8 +10,8 @@ using System.Text.Json;
 namespace XenoAtom.JsonRpc.Build;
 
 /// <summary>
-/// Compares two schemas of a record with the same name. A schema has no version: JSON that somebody has stored stays valid and keeps its meaning.
-/// Only a member that was published as replaced can go away, together with its values.
+/// Compares two schemas of a record with the same name. Stored JSON must stay valid and keep its meaning.
+/// The only exception is the removal of a root member published as replaced.
 /// </summary>
 /// <remarks>
 /// <code>
@@ -21,21 +21,22 @@ namespace XenoAtom.JsonRpc.Build;
 /// Member of the root gone, and published as replaced         | compatible
 /// Another type or format of a value                          | breaking
 /// Limit narrower or new, or cannot be null and could         | breaking
-/// Keyword of a member that begins with x-, other, new, gone  | breaking, because it is a part of the type
+/// Application keyword of a member added, changed or removed  | breaking, because it is a part of the type
 /// Member new and required, or required and was optional      | breaking
 /// Member, or value of an enum, new                           | compatible
 /// Limit wider or gone, or can be null and could not          | compatible
 /// Member optional, and was required                          | compatible
-/// Member replaced, by another one, or not any more           | compatible
+/// Replacement added, changed or withdrawn                    | compatible
 /// Another default value                                      | compatible
 /// Keyword of the record that begins with x-, other, new, gone| compatible
 /// Descriptions, order of members and values                  | no change
 /// </code>
 /// <para>
-/// Another keyword that this class does not know is no change: a newer version of this library can write more into a schema. So is <c>deprecated</c>, which only goes with <c>x-replaced-by</c>.
+/// The comparison ignores <c>deprecated</c>. Only <c>x-replaced-by</c> identifies a replacement.
+/// It also ignores unknown keywords that do not start with <c>x-</c>, which later versions of this library may add.
 /// </para>
 /// <para>
-/// This class sees only the last published schema. It cannot find a new member that has the name of one that was removed before.
+/// The comparison sees only the last published schema. It cannot detect reuse of a name removed in an earlier publication.
 /// </para>
 /// </remarks>
 internal sealed class SchemaComparer
@@ -94,6 +95,11 @@ internal sealed class SchemaComparer
             var subject = $"'{path}{member.Name}'";
             string[] memberPlace = [.. place, "properties", member.Name];
             var oldReplacement = GetReplacement(member.Value);
+            // A damaged mark must not allow a removal. Check the target in the same published schema, not in the current one.
+            if (path.Length == 0 && oldReplacement is not null &&
+                (!oldMembers.TryGetProperty(oldReplacement, out var target) || target.TryGetProperty(ReplacedBy, out _)))
+                throw new FormatException($"'{oldReplacement}' is not a valid '{ReplacedBy}' target for {subject}. The target must be another root member that is not itself replaced.");
+
             if (!newMembers.TryGetProperty(member.Name, out var newMember))
             {
                 // The generator marks only members of the root
@@ -104,7 +110,12 @@ internal sealed class SchemaComparer
 
             var newReplacement = GetReplacement(newMember);
             if (oldReplacement != newReplacement)
-                Add(false, $"{subject} is {(newReplacement is null ? "not replaced" : $"replaced by '{newReplacement}'")} and was {(oldReplacement is null ? "not" : $"replaced by '{oldReplacement}'")}", memberPlace);
+            {
+                var change = newReplacement is null ? $"is no longer marked as replaced by '{oldReplacement}'"
+                    : oldReplacement is null ? $"is now replaced by '{newReplacement}'"
+                    : $"is now replaced by '{newReplacement}' instead of '{oldReplacement}'";
+                Add(false, $"{subject} {change}", memberPlace);
+            }
 
             var (wasRequired, isRequired) = (oldRequired.Contains(member.Name), newRequired.Contains(member.Name));
             if (wasRequired != isRequired) Add(isRequired, $"{subject} is {(isRequired ? "required and was optional" : "optional and was required")}", memberPlace);
@@ -206,8 +217,12 @@ internal sealed class SchemaComparer
     }
 
     /// <summary>Gets the JSON name of the member that replaces another one, or null when none does.</summary>
-    private static string? GetReplacement(JsonElement member) =>
-        member.TryGetProperty(ReplacedBy, out var name) ? name.GetString() ?? throw new FormatException($"The member '{ReplacedBy}' is null.") : null;
+    private static string? GetReplacement(JsonElement member)
+    {
+        if (!member.TryGetProperty(ReplacedBy, out var name)) return null;
+        if (name.ValueKind != JsonValueKind.String) throw new FormatException($"'{ReplacedBy}' must be a JSON string.");
+        return name.GetString();
+    }
 
     /// <summary>Gets a list of names. The list of an enum that can be null contains null too.</summary>
     private static List<string> GetNames(JsonElement value, string name) =>
