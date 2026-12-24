@@ -190,6 +190,35 @@ public sealed class GeneratedFileWriterTests
         Assert.HasCount(2, _published);
     }
 
+    /// <summary>The life of a member that another one replaces. Each step has to be published before the next one.</summary>
+    [TestMethod]
+    public void UpdatePublishesTheRemovalOfAReplacedMember()
+    {
+        const string old = "public int Size { get; init; }";
+        const string other = "/** <summary>The length.</summary> */ public string? Length { get; init; }";
+        var path = Path.Combine(Contracts, Schema);
+        var (first, replaced, removed) = (DescribeSettings(old), DescribeSettings($"[ReplacedBy(nameof(Length))] {old} {other}"), DescribeSettings("public string? Length { get; init; }"));
+        Assert.IsEmpty(Write(true, (Schema, first)));
+
+        // The removal needs a published mark
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, removed)));
+        Assert.AreEqual(first, File.ReadAllText(path));
+
+        foreach (var schema in new[] { replaced, removed })
+        {
+            var before = File.ReadAllText(path);
+            CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, schema)));
+            Assert.AreEqual(before, File.ReadAllText(path));
+            Assert.IsEmpty(Write(true, (Schema, schema)));
+            Assert.AreEqual(schema, File.ReadAllText(path));
+            Assert.IsEmpty(Write(false, (Schema, schema)));
+        }
+
+        // The published schema does not have the old name any more. So a new member with it looks like any other, and only the docs can forbid it.
+        CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, DescribeSettings("public string? Length { get; init; } /** <summary>The size.</summary> */ public string? Size { get; init; }"))));
+        Assert.HasCount(3, _published);
+    }
+
     [TestMethod]
     public void SchemaOfAnotherGeneratorIsNotCompared()
     {

@@ -11,12 +11,14 @@ namespace XenoAtom.JsonRpc.Build;
 
 /// <summary>
 /// Compares two schemas of a record with the same name. A schema has no version: JSON that somebody has stored stays valid and keeps its meaning.
+/// Only a member that was published as replaced can go away, together with its values.
 /// </summary>
 /// <remarks>
 /// <code>
 /// Change                                                     | Result
 /// -----------------------------------------------------------+-----------
 /// Member, or value of an enum, gone or renamed               | breaking
+/// Member of the root gone, and published as replaced         | compatible
 /// Another type or format of a value                          | breaking
 /// Limit narrower or new, or cannot be null and could         | breaking
 /// Keyword of a member that begins with x-, other, new, gone  | breaking, because it is a part of the type
@@ -24,18 +26,25 @@ namespace XenoAtom.JsonRpc.Build;
 /// Member, or value of an enum, new                           | compatible
 /// Limit wider or gone, or can be null and could not          | compatible
 /// Member optional, and was required                          | compatible
+/// Member replaced, by another one, or not any more           | compatible
 /// Another default value                                      | compatible
 /// Keyword of the record that begins with x-, other, new, gone| compatible
 /// Descriptions, order of members and values                  | no change
 /// </code>
 /// <para>
-/// Another keyword that this class does not know is no change: a newer version of this library can write more into a schema.
+/// Another keyword that this class does not know is no change: a newer version of this library can write more into a schema. So is <c>deprecated</c>, which only goes with <c>x-replaced-by</c>.
+/// </para>
+/// <para>
+/// This class sees only the last published schema. It cannot find a new member that has the name of one that was removed before.
 /// </para>
 /// </remarks>
 internal sealed class SchemaComparer
 {
     /// <summary>The comments of the values of an enum are not part of its type.</summary>
     private const string EnumDescriptions = "x-enum-descriptions";
+
+    /// <summary>The JSON name of the member that replaces another one. It is not part of the type: the member stays as it is until it goes away.</summary>
+    private const string ReplacedBy = "x-replaced-by";
 
     /// <summary>What a value is. Another one is another type.</summary>
     private static readonly string[] s_typeKeywords = ["format", "pattern", "contentEncoding"];
@@ -84,11 +93,18 @@ internal sealed class SchemaComparer
         {
             var subject = $"'{path}{member.Name}'";
             string[] memberPlace = [.. place, "properties", member.Name];
+            var oldReplacement = GetReplacement(member.Value);
             if (!newMembers.TryGetProperty(member.Name, out var newMember))
             {
-                Add(true, $"{subject} is gone", memberPlace);
+                // The generator marks only members of the root
+                var isReplaced = path.Length == 0 && oldReplacement is not null;
+                Add(!isReplaced, $"{subject} is gone{(isReplaced ? $" and was replaced by '{oldReplacement}'" : "")}", memberPlace);
                 continue;
             }
+
+            var newReplacement = GetReplacement(newMember);
+            if (oldReplacement != newReplacement)
+                Add(false, $"{subject} is {(newReplacement is null ? "not replaced" : $"replaced by '{newReplacement}'")} and was {(oldReplacement is null ? "not" : $"replaced by '{oldReplacement}'")}", memberPlace);
 
             var (wasRequired, isRequired) = (oldRequired.Contains(member.Name), newRequired.Contains(member.Name));
             if (wasRequired != isRequired) Add(isRequired, $"{subject} is {(isRequired ? "required and was optional" : "optional and was required")}", memberPlace);
@@ -167,7 +183,7 @@ internal sealed class SchemaComparer
             if (GetText(oldValue, name) != GetText(newValue, name)) Add(isBreaking, $"{subject} has {GetKeyword(newValue, name)} and had {GetKeyword(oldValue, name)}", place);
         }
 
-        static IEnumerable<string> GetKeywords(JsonElement value) => value.EnumerateObject().Select(static member => member.Name).Where(static name => name.StartsWith("x-", StringComparison.Ordinal) && name != EnumDescriptions);
+        static IEnumerable<string> GetKeywords(JsonElement value) => value.EnumerateObject().Select(static member => member.Name).Where(static name => name.StartsWith("x-", StringComparison.Ordinal) && name is not (EnumDescriptions or ReplacedBy));
 
         static string GetKeyword(JsonElement value, string name) => value.TryGetProperty(name, out _) ? $"'{name}' {GetJson(value, name)}" : $"no '{name}'";
     }
@@ -188,6 +204,10 @@ internal sealed class SchemaComparer
         if (value.TryGetProperty("enum", out _)) name = "enum";
         return string.Join(", ", s_typeKeywords.Where(keyword => value.TryGetProperty(keyword, out _)).Select(keyword => $"{keyword} {value.GetProperty(keyword).GetString()}").Prepend(name));
     }
+
+    /// <summary>Gets the JSON name of the member that replaces another one, or null when none does.</summary>
+    private static string? GetReplacement(JsonElement member) =>
+        member.TryGetProperty(ReplacedBy, out var name) ? name.GetString() ?? throw new FormatException($"The member '{ReplacedBy}' is null.") : null;
 
     /// <summary>Gets a list of names. The list of an enum that can be null contains null too.</summary>
     private static List<string> GetNames(JsonElement value, string name) =>
