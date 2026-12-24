@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc;
@@ -53,6 +54,10 @@ foreach (var method in description.GetProperty("methods").EnumerateArray()) Cons
 await dynamicClient.CallAsync(new JsonRpcDynamicMethod("sample.clock/setTime"), JsonElement.Parse("""{"time":"2027-01-01T00:00:00Z"}"""), default);
 await foreach (var state in dynamicClient.StreamAsync(new JsonRpcDynamicMethod("sample.clock/watchState"), null, default)) Console.WriteLine($"JSON: {state}");
 
+// The settings of the clock are a record with a schema: contracts/sample.clock.settings.schema.json. A member that is missing has its default value.
+var settings = JsonSerializer.Deserialize("""{"hours":24,"cities":["Paris"]}""", ClockJson.Default.ClockSettings)!;
+Console.WriteLine($"Settings: {settings.Hours} hours, {settings.Color} hands, {string.Join(", ", settings.Cities)}");
+
 /// <summary>A clock that can be read and set.</summary>
 [JsonRpcContract("sample.clock", 1, Minor = 1, MaxAttachments = 1, Json = typeof(ClockJson))]
 public interface IClock
@@ -88,8 +93,35 @@ public interface IAlarm : IAsyncDisposable
 /// <param name="IsSynchronized">Whether somebody has set the clock.</param>
 public sealed record ClockState(DateTimeOffset Now, bool IsSynchronized);
 
+/// <summary>How the clock looks.</summary>
+[JsonRpcSchema("sample.clock.settings", Json = typeof(ClockJson))]
+public sealed record ClockSettings
+{
+    /// <summary>The number of hours on the dial.</summary>
+    [Range(12, 24)]
+    public int Hours { get; init; } = 12;
+
+    /// <summary>The color of the hands.</summary>
+    public HandColor Color { get; init; } = HandColor.Black;
+
+    /// <summary>The cities whose time is shown below the dial.</summary>
+    [MaxCount(4), StringLength(40, MinimumLength = 1)]
+    public IReadOnlyList<string> Cities { get; init; } = [];
+}
+
+/// <summary>The color of a hand.</summary>
+public enum HandColor
+{
+    /// <summary>Black, for a light dial.</summary>
+    Black,
+
+    /// <summary>White, for a dark dial.</summary>
+    White,
+}
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(ClockState))]
+[JsonSerializable(typeof(ClockSettings))]
 public sealed partial class ClockJson : JsonSerializerContext;
 
 internal sealed class Clock : IClock
