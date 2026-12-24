@@ -16,7 +16,9 @@ using System.Text;
 var watch = Stopwatch.StartNew();
 var sdk = Array.IndexOf(args, "--sdk") is >= 0 and var index ? args[index + 1] : null;
 string[] frameworks = sdk?.StartsWith("10.", StringComparison.Ordinal) == true ? ["net10.0"] : ["net10.0", "net11.0"];
-var root = Path.Combine(Path.GetTempPath(), "XenoAtom.JsonRpc test " + Guid.NewGuid().ToString("N")[..8]); // With spaces
+// The current directory is the real path. The one of GetTempPath begins with a link on macOS, and the messages of the build have the real one.
+Directory.SetCurrentDirectory(Path.GetTempPath());
+var root = Path.Combine(Directory.GetCurrentDirectory(), "XenoAtom.JsonRpc test " + Guid.NewGuid().ToString("N")[..8]); // With spaces
 
 try
 {
