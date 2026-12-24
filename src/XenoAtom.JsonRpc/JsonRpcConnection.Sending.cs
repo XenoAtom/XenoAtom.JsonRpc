@@ -15,7 +15,12 @@ public sealed partial class JsonRpcConnection
 
     // One thread at a time is the sender and calls the transport. What others send meanwhile waits here.
     private readonly Queue<OutgoingMessage> _queue = new();
+
+    /// <summary>The length of these messages, which limits the calls.</summary>
     private long _queuedBytes;
+
+    /// <summary>The memory that they hold, which limits the answers. See <see cref="OutgoingMessage.HeldBytes"/>.</summary>
+    private long _heldBytes;
 
     /// <summary>Whether a call has ended while it was in the queue. Its message stays there until the room is needed.</summary>
     private bool _hasEndedCallsInQueue;
@@ -160,6 +165,12 @@ public sealed partial class JsonRpcConnection
         if (length > Options.MaxMessageBytes) return AddResult.TooLarge;
         if (!isSender && queuedBytes > 0 && queuedBytes + length > Options.MaxQueuedBytes) return AddResult.TooManyBytes;
 
+        if (!isSender)
+        {
+            call.FitMessage();
+            message = message with { Buffer = call.Message.WithId(call.Method.IsOneWay ? null : id) };
+        }
+
         _lastId = id;
         call.Id = id;
         call.Due = GetDue(call.Remaining ?? call.Method.Deadline ?? Options.Deadline);
@@ -235,7 +246,7 @@ public sealed partial class JsonRpcConnection
             _isSending = true;
             return true;
         }
-        Enqueue(new OutgoingMessage(buffer));
+        Enqueue(new OutgoingMessage(buffer.Fit()));
         return false;
     }
 
@@ -243,6 +254,15 @@ public sealed partial class JsonRpcConnection
     {
         _queue.Enqueue(message);
         _queuedBytes += message.Length;
+        _heldBytes += message.HeldBytes;
+    }
+
+    private bool TryTakeQueued(out OutgoingMessage message)
+    {
+        if (!_queue.TryDequeue(out message)) return false;
+        _queuedBytes -= message.Length;
+        _heldBytes -= message.HeldBytes;
+        return true;
     }
 
     private void SendQueue()
@@ -384,9 +404,8 @@ public sealed partial class JsonRpcConnection
             // While the connection closes, EndCalls first takes out the calls that are not sent anymore.
             if (!_isClosing || _isSendingClosed)
             {
-                while (!isFound && _queue.TryDequeue(out message))
+                while (!isFound && TryTakeQueued(out message))
                 {
-                    _queuedBytes -= message.Length;
                     if (message.Group is null)
                     {
                         isFound = TryLeave(message);
@@ -400,7 +419,7 @@ public sealed partial class JsonRpcConnection
                 }
             }
 
-            if (_pause is not null && _queuedBytes <= Options.MaxQueuedBytes / 2)
+            if (_pause is not null && _heldBytes <= Options.MaxQueuedBytes / 2)
             {
                 pause = _pause;
                 _pause = null;
@@ -442,10 +461,8 @@ public sealed partial class JsonRpcConnection
     {
         if (!_hasEndedCallsInQueue || _queuedBytes + length <= Options.MaxQueuedBytes) return;
         _hasEndedCallsInQueue = false;
-        for (var i = _queue.Count; i > 0; i--)
+        for (var i = _queue.Count; i > 0 && TryTakeQueued(out var message); i--)
         {
-            var message = _queue.Dequeue();
-            _queuedBytes -= message.Length;
             if (message.Group is not null)
             {
                 message = message with { Group = Array.FindAll(message.Group, TryKeep) };
@@ -472,10 +489,8 @@ public sealed partial class JsonRpcConnection
     private List<PendingCall>? RemoveCallsWithTooManyAttachments()
     {
         List<PendingCall>? removed = null;
-        for (var i = _queue.Count; i > 0; i--)
+        for (var i = _queue.Count; i > 0 && TryTakeQueued(out var message); i--)
         {
-            var message = _queue.Dequeue();
-            _queuedBytes -= message.Length;
             if (message.AttachmentCount <= _maxAttachments)
             {
                 Enqueue(message);
@@ -523,10 +538,8 @@ public sealed partial class JsonRpcConnection
                 calls.Sort(static (left, right) => left.Call.Id.CompareTo(right.Call.Id));
             }
 
-            for (var i = _queue.Count; i > 0; i--)
+            for (var i = _queue.Count; i > 0 && TryTakeQueued(out var message); i--)
             {
-                var message = _queue.Dequeue();
-                _queuedBytes -= message.Length;
                 foreach (var part in message.Group ?? [message])
                 {
                     // A call that goes on keeps its buffer.
@@ -695,6 +708,9 @@ public sealed partial class JsonRpcConnection
     private readonly record struct OutgoingMessage(MessageBuffer Buffer, PendingCall? Call = null, OutgoingMessage[]? Group = null)
     {
         internal int Length => Group is null ? Buffer.Length : Group.Sum(static part => part.LengthInGroup) + 1;
+
+        /// <summary>Gets the memory of an answer or a control message, because the other side decides how many there are. This side makes the calls, and limits them by their length.</summary>
+        internal int HeldBytes => Call is null && Group is null ? Buffer.HeldBytes : Length;
 
         internal int AttachmentCount => Group is null ? Buffer.Attachments?.Count ?? 0 : Group.Sum(static part => part.AttachmentCount);
 

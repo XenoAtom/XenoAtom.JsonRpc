@@ -6,7 +6,8 @@ namespace XenoAtom.JsonRpc;
 
 /// <summary>
 /// The answers to a group of calls. They are sent together when the last method has ended, in the order in which the methods ended.
-/// Those that do not fit into one message are sent in several, so a call that works alone also works in a group.
+/// Those that do not fit into one message are sent in several, so a call that works alone also works in a group. The same happens when the answers that wait reach <see cref="JsonRpcOptions.MaxQueuedBytes"/>:
+/// a call counts for no other limit once it has ended, and the slowest one of its group can take for ever.
 /// </summary>
 /// <remarks>The connection uses it under its lock. So an answer that is ready when the connection closes is always sent, as that of a single call.</remarks>
 internal sealed class GroupAnswer(JsonRpcConnection connection)
@@ -25,9 +26,10 @@ internal sealed class GroupAnswer(JsonRpcConnection connection)
         _answers.Add(answer);
         _length += GetLength(answer);
         _attachmentCount += answer.Attachments?.Count ?? 0;
+        connection.BytesInGroups += answer.HeldBytes;
     }
 
-    /// <summary>Takes the answers that wait when the next one does not fit into their message.</summary>
+    /// <summary>Takes the answers that wait when the next one does not fit into the same message.</summary>
     /// <returns><see langword="false"/> when it fits, or when none waits.</returns>
     internal bool TryTakeFull(in MessageBuffer next, out MessageBuffer message)
     {
@@ -42,6 +44,7 @@ internal sealed class GroupAnswer(JsonRpcConnection connection)
     {
         message = default;
         if (_answers.Count == 0) return false;
+        foreach (var answer in _answers) connection.BytesInGroups -= answer.HeldBytes;
         if (_answers.Count == 1 && _length > connection.Options.MaxMessageBytes)
         {
             // It has only space without the array around it.

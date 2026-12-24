@@ -22,6 +22,9 @@ internal sealed class MessageAttachments(JsonRpcConnection? owner)
 
     internal int Count => _items.Count;
 
+    /// <summary>Gets the memory of this object with its list, without the attachments themselves.</summary>
+    internal int HeldBytes => 160 + _items.Capacity * IntPtr.Size;
+
     internal IReadOnlyList<IDisposable> Items => _items;
 
     internal int Add(IDisposable value)
