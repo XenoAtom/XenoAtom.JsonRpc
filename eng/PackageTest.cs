@@ -2,7 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-// Tests the package as a user gets it: packs the library, and builds a project outside of the repository with it, again and again with changes of its contract.
+// Tests the package as a user gets it: packs the library, and builds a project outside of the repository with it, again and again with changes of its contract or of its record with a schema.
 // The parts are independent and run at the same time, each in a folder of its own. The lines of a part are written together when it ends.
 //
 //   dotnet run eng/PackageTest.cs                     with the newest SDK
@@ -36,7 +36,7 @@ try
 
     if (!new PackPart(root, frameworks).Execute()) return 1;
 
-    Part[] parts = [new ServicePart(root, frameworks), new RemovedContractPart(root, frameworks), new WebPart(root, frameworks), new ReferencePart(root, frameworks)];
+    Part[] parts = [new ServicePart(root, frameworks), new SchemaPart(root, frameworks), new RemovedContractPart(root, frameworks), new WebPart(root, frameworks), new ReferencePart(root, frameworks)];
     var results = await Task.WhenAll(parts.Select(static part => Task.Factory.StartNew(part.Execute, TaskCreationOptions.LongRunning)));
     var hasPassed = results.All(static result => result);
     Console.WriteLine($"{(hasPassed ? "Passed" : "FAILED")} in {watch.Elapsed.TotalSeconds:0} s");
@@ -152,8 +152,53 @@ internal sealed class ServicePart(string root, string[] frameworks) : Part(root,
     }
 
     private string[] Outputs() => [.. Frameworks.Select(framework => Path.Combine(Project, "obj", "Release", framework, "jsonrpc", "sample.clock.openrpc.json"))];
+}
 
-    private (string, DateTime)[] GetTimes() => [.. Directory.GetFiles(Path.Combine(Project, "obj"), "*", SearchOption.AllDirectories).Where(static path => path.Contains("jsonrpc", StringComparison.Ordinal)).Order().Select(static path => (path, File.GetLastWriteTimeUtc(path)))];
+internal sealed class SchemaPart(string root, string[] frameworks) : Part(root, frameworks, "Schema of a record")
+{
+    protected override void Run()
+    {
+        CreateProject();
+        WriteContract(Settings);
+        var published = Path.Combine(Project, "contracts", "sample.clock.settings.schema.json");
+        string[] outputs = [.. Frameworks.Select(framework => Path.Combine(Project, "obj", "Release", framework, "jsonrpc", "sample.clock.settings.schema.json"))];
+
+        Step("Publish");
+        Build(true);
+        Check(outputs.All(File.Exists) && !File.Exists(published), "each target framework has the schema, and nothing is published");
+        Check(Build(true, "-p:UpdateContracts=true").Contains("Published " + published, StringComparison.Ordinal), "the file is named");
+        var first = File.ReadAllText(published);
+        Check(outputs.All(path => File.ReadAllText(path) == first), "it is the schema");
+        Build(true); // Runs once more, because the published file is new
+        var times = GetTimes();
+        Build(true);
+        Check(times.SequenceEqual(GetTimes()), "then nothing");
+
+        Step("Compatible change");
+        var compatible = Settings.Replace("Range(1, 24)", "Range(1, 48)");
+        WriteContract(compatible);
+        Check(Build(false).Contains(published + "(", StringComparison.Ordinal), "an error at the published file");
+        Check(Build(false).Contains("error JRPC102: The schema 'sample.clock.settings' has changed since it was published: 'hours' has the maximum 48 and had 24.", StringComparison.Ordinal), "JRPC102, also when nothing changes");
+        Build(true, "-p:UpdateContracts=true");
+        var second = File.ReadAllText(published);
+        Check(second.Contains("\"maximum\": 48", StringComparison.Ordinal), "an update publishes it");
+        Build(true);
+
+        Step("Breaking change");
+        WriteContract(Settings);
+        Check(Build(false).Contains("error JRPC101: In the schema 'sample.clock.settings', 'hours' has the maximum 24 and had 48.", StringComparison.Ordinal), "JRPC101");
+        Build(false, "-p:UpdateContracts=true");
+        Check(File.ReadAllText(published) == second, "an update does not hide it");
+        File.Delete(published);
+        Build(true, "-p:UpdateContracts=true");
+        Check(File.ReadAllText(published) == first, "a deleted file is written again");
+
+        Step("Errors of the record");
+        WriteContract(Settings.Replace("/// <summary>The hours of its dial.</summary>", ""));
+        Check(Build(false).Contains("error JRPC013: 'Hours' needs a <summary>", StringComparison.Ordinal), "JRPC013 without a description");
+        WriteContract(Settings.Replace("sample.clock.settings", "sample.watch.settings"));
+        Check(Build(false, "-p:UpdateContracts=true").Contains("error JRPC101: The project has no schema 'sample.clock.settings' any more.", StringComparison.Ordinal), "JRPC101 for another name");
+    }
 }
 
 internal sealed class RemovedContractPart(string root, string[] frameworks) : Part(root, frameworks, "Removed contract")
@@ -198,20 +243,21 @@ internal sealed class WebPart(string root, string[] frameworks) : Part(root, fra
         const string setting = "<Content Update=\"contracts/*.json\" CopyToPublishDirectory=\"Always\" />";
         File.WriteAllText(ProjectFile, File.ReadAllText(ProjectFile).Replace("Microsoft.NET.Sdk", "Microsoft.NET.Sdk.Web"));
         WriteContract(Contract.Replace("[JsonRpcContract", "public static class Program { public static void Main() { } }\n\n[JsonRpcContract"));
+        File.WriteAllText(Path.Combine(Project, "Settings.cs"), Settings);
         File.WriteAllText(Path.Combine(Project, "appsettings.json"), "{}");
         Build(true, "-p:UpdateContracts=true");
-        Check(File.Exists(Published), "the contract is published in the project");
-        Check(Publish().SequenceEqual(["appsettings.json"]), "it is not in the output and not in the published application, other files are");
+        Check(File.Exists(Published) && File.Exists(Path.Combine(Project, "contracts", "sample.clock.settings.schema.json")), "the contract and the schema are published in the project");
+        Check(Publish().SequenceEqual(["appsettings.json"]), "they are not in the output and not in the published application, other files are");
         File.WriteAllText(ProjectFile, File.ReadAllText(ProjectFile).Replace("<ItemGroup>", "<ItemGroup>" + setting));
-        Check(Publish().SequenceEqual(["appsettings.json", "sample.clock.openrpc.json"]), "unless the project says so");
+        Check(Publish().SequenceEqual(["appsettings.json", "sample.clock.openrpc.json", "sample.clock.settings.schema.json"]), "unless the project says so");
 
         string[] Publish()
         {
             var folder = Path.Combine(Folder, "published");
             if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
             RunIn(Project, ["publish", "-c", "Release", "-f", Frameworks[0], "-o", folder], succeeds: true);
-            Check(Directory.GetFiles(Path.Combine(Project, "bin"), "*.openrpc.json", SearchOption.AllDirectories).Length == 0, "the output has no contract");
-            return [.. Directory.GetFiles(folder, "*.json", SearchOption.AllDirectories).Select(static path => Path.GetFileName(path)).Where(static name => name is "appsettings.json" || name.EndsWith(".openrpc.json", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+            Check(!Directory.GetFiles(Path.Combine(Project, "bin"), "sample.*.json", SearchOption.AllDirectories).Any(), "the output has neither of them");
+            return [.. Directory.GetFiles(folder, "*.json", SearchOption.AllDirectories).Select(static path => Path.GetFileName(path)).Where(static name => name is "appsettings.json" || name.StartsWith("sample.", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
         }
     }
 }
@@ -267,6 +313,26 @@ internal abstract class Part(string root, string[] frameworks, string name)
         [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
         [JsonSerializable(typeof(ClockState))]
         public sealed partial class ClockJson : JsonSerializerContext;
+        """;
+
+    /// <summary>A record with a schema. Its property has a <c>set</c>, because .NET 10 loses the initial value of an <c>init</c>.</summary>
+    protected const string Settings = """
+        using System.ComponentModel.DataAnnotations;
+        using System.Text.Json.Serialization;
+        using XenoAtom.JsonRpc;
+
+        /// <summary>How a clock looks.</summary>
+        [JsonRpcSchema("sample.clock.settings", Json = typeof(SettingsJson))]
+        public sealed record ClockSettings
+        {
+            /// <summary>The hours of its dial.</summary>
+            [Range(1, 24)]
+            public int Hours { get; set; } = 12;
+        }
+
+        [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+        [JsonSerializable(typeof(ClockSettings))]
+        public sealed partial class SettingsJson : JsonSerializerContext;
         """;
 
     protected const string PackageReference = """<PackageReference Include="XenoAtom.JsonRpc" Version="0.0.1-test" />""";
@@ -341,6 +407,9 @@ internal abstract class Part(string root, string[] frameworks, string name)
           </ItemGroup>
         </Project>
         """);
+
+    /// <summary>Gets when the files of the library in <c>obj</c> were written.</summary>
+    protected (string, DateTime)[] GetTimes() => [.. Directory.GetFiles(Path.Combine(Project, "obj"), "*", SearchOption.AllDirectories).Where(static path => path.Contains("jsonrpc", StringComparison.Ordinal)).Order().Select(static path => (path, File.GetLastWriteTimeUtc(path)))];
 
     protected void WriteContract(string text) => File.WriteAllText(Path.Combine(Project, "IClock.cs"), text);
 
