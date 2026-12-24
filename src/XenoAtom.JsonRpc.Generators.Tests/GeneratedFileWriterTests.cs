@@ -158,6 +158,46 @@ public sealed class GeneratedFileWriterTests
         Assert.AreEqual(changed, File.ReadAllText(path));
     }
 
+    private const string Schema = "sample.clock.settings.schema.json";
+
+    private static string DescribeSettings(string member) => SchemaTests.Describe(
+        SchemaTests.Usings + "/** <summary>The settings.</summary> */ [JsonRpcSchema(\"sample.clock.settings\", Json = typeof(SettingsJson))] public sealed record Settings { /** <summary>The size.</summary> */ " + member + " }",
+        SchemaTests.Context());
+
+    /// <summary>A schema has no version, so an update publishes each change that breaks nobody.</summary>
+    [TestMethod]
+    public void UpdatePublishesACompatibleChangeOfASchema()
+    {
+        var path = Path.Combine(Contracts, Schema);
+        var (first, wider, other) = (DescribeSettings("[Range(1, 5)] public int Size { get; init; } = 1;"), DescribeSettings("[Range(0, 5)] public int Size { get; init; } = 1;"), DescribeSettings("public string? Size { get; init; }"));
+        Assert.IsEmpty(Write(false, (Schema, first)));
+        Assert.IsFalse(Directory.Exists(Contracts));
+        Assert.IsEmpty(Write(true, (Schema, first)));
+
+        CollectionAssert.AreEqual(new[] { "JRPC102 " + Schema }, Write(false, (Schema, wider)));
+        Assert.AreEqual(first, File.ReadAllText(path));
+        Assert.IsEmpty(Write(true, (Schema, wider)));
+        Assert.AreEqual(wider, File.ReadAllText(path));
+        Assert.HasCount(2, _published);
+
+        // Never over a change that breaks somebody, or over a file that is something else
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, first)));
+        CollectionAssert.AreEqual(new[] { "JRPC101 " + Schema }, Write(true, (Schema, other)));
+        Assert.AreEqual(wider, File.ReadAllText(path));
+        File.WriteAllText(path, "{}");
+        CollectionAssert.AreEqual(new[] { "JRPC103 " + Schema }, Write(true, (Schema, first)));
+        Assert.AreEqual("{}", File.ReadAllText(path));
+        Assert.HasCount(2, _published);
+    }
+
+    [TestMethod]
+    public void SchemaOfAnotherGeneratorIsNotCompared()
+    {
+        Assert.IsEmpty(Write(true, ("other.schema.json", "{}"), ("text.schema.json", "no JSON"), ("folder/" + Schema, DescribeSettings("public int Size { get; init; }"))));
+        Assert.IsFalse(Directory.Exists(Contracts));
+        Assert.IsTrue(File.Exists(Path.Combine(Output, "other.schema.json")));
+    }
+
     /// <summary>Git writes them on Windows.</summary>
     [TestMethod]
     public void OtherLineBreaksAreNoChange()

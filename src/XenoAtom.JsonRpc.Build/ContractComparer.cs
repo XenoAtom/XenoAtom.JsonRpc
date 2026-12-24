@@ -10,7 +10,7 @@ using System.Text.Json;
 namespace XenoAtom.JsonRpc.Build;
 
 /// <summary>
-/// A difference between a published contract and the current one.
+/// A difference between a published contract or schema and the current one.
 /// </summary>
 /// <param name="isBreaking">Whether programs that use the published contract stop working.</param>
 /// <param name="text">What has changed, as a part of a sentence.</param>

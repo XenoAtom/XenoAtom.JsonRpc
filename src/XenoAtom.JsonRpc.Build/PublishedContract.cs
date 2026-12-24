@@ -11,10 +11,19 @@ using System.Text.Json;
 namespace XenoAtom.JsonRpc.Build;
 
 /// <summary>
-/// An error in a published contract.
+/// An error in a published contract or schema.
 /// </summary>
 internal sealed class ContractError(string code, string message, int line)
 {
+    /// <summary>A change that breaks somebody, or a contract or a schema that is gone.</summary>
+    public const string Breaking = "JRPC101";
+
+    /// <summary>A change that breaks nobody, but is not published.</summary>
+    public const string NotPublished = "JRPC102";
+
+    /// <summary>A file that is something else than its name says.</summary>
+    public const string Unreadable = "JRPC103";
+
     public string Code { get; } = code;
 
     public string Message { get; } = message;
@@ -53,14 +62,12 @@ internal static class PublishedContract
         {
             oldDocument = JsonDocument.Parse(published);
             var (oldName, oldMajor, oldMinor) = GetVersion(oldDocument.RootElement);
-            if (oldName != name || oldMajor != major) return [new ContractError("JRPC103", $"This file describes '{oldName}' {oldMajor}.{oldMinor}, but its name is that of '{name}' {major}.{minor}.", 1)];
+            if (oldName != name || oldMajor != major) return [new ContractError(ContractError.Unreadable, $"This file describes '{oldName}' {oldMajor}.{oldMinor}, but its name is that of '{name}' {major}.{minor}.", 1)];
             return Check(published, name, major, minor, oldMinor, ContractComparer.Compare(oldDocument.RootElement, newDocument.RootElement));
         }
         catch (Exception exception) when (IsUnreadable(exception))
         {
-            // Not written by this library, or a merge that went wrong
-            var line = exception is JsonException { LineNumber: { } number } ? (int)number + 1 : 1;
-            return [new ContractError("JRPC103", $"This file is not a description of '{name}' that this library has written: {exception.Message} Restore it, or delete it and build with -p:UpdateContracts=true.", line)];
+            return [CreateUnreadableError($"a description of '{name}'", exception)];
         }
         finally
         {
@@ -83,7 +90,7 @@ internal static class PublishedContract
             var wireName = major == 1 ? name : $"{name}.v{major}";
             if (!string.Equals(fileName, wireName + ".openrpc.json", StringComparison.OrdinalIgnoreCase)) return null;
             if (document.RootElement.GetProperty("methods").EnumerateArray().Any(method => !GetText(method, "name").StartsWith(wireName + "/", StringComparison.Ordinal))) return null;
-            return new ContractError("JRPC101", $"The project has no contract '{name}' {major}.x any more. This breaks programs that use it: restore it, or delete this file when it is no longer offered.", FindLine(published, ["\"title\":"]));
+            return new ContractError(ContractError.Breaking, $"The project has no contract '{name}' {major}.x any more. This breaks programs that use it: restore it, or delete this file when it is no longer offered.", FindLine(published, ["\"title\":"]));
         }
         catch (Exception exception) when (IsUnreadable(exception))
         {
@@ -98,7 +105,7 @@ internal static class PublishedContract
         {
             // Without the others, which would be new in the next major version anyway
             return breaking.ConvertAll(change => new ContractError(
-                "JRPC101",
+                ContractError.Breaking,
                 $"{char.ToUpperInvariant(change.Text[0])}{change.Text.Substring(1)}. This breaks programs that use '{name}' {major}.{oldMinor}: undo it, or keep this contract and add one with version {major + 1}. " +
                 "When no program uses it yet, delete this file and build with -p:UpdateContracts=true.",
                 FindLine(published, change.Place)));
@@ -108,14 +115,22 @@ internal static class PublishedContract
         {
             var needed = changes.Count > 0 ? oldMinor + 1 : oldMinor;
             var reason = changes.Count > 0 ? $"has changed since: {string.Join(", ", changes.Select(static change => change.Text))}" : $"cannot go back to {major}.{minor}";
-            return [new ContractError("JRPC102", $"'{name}' is published as {major}.{oldMinor} and {reason}. Set Minor = {needed} in the attribute of the contract.", FindLine(published, minor < oldMinor ? ["\"version\":"] : changes[0].Place))];
+            return [new ContractError(ContractError.NotPublished, $"'{name}' is published as {major}.{oldMinor} and {reason}. Set Minor = {needed} in the attribute of the contract.", FindLine(published, minor < oldMinor ? ["\"version\":"] : changes[0].Place))];
         }
 
         return [];
     }
 
+    /// <summary>Gets the error of a file that this library has not written, or that a merge has damaged.</summary>
+    /// <param name="expected">What the file should be, for the message.</param>
+    /// <param name="exception">Why it could not be read.</param>
+    public static ContractError CreateUnreadableError(string expected, Exception exception) => new(
+        ContractError.Unreadable,
+        $"This file is not {expected} that this library has written: {exception.Message} Restore it, or delete it and build with -p:UpdateContracts=true.",
+        exception is JsonException { LineNumber: { } number } ? (int)number + 1 : 1);
+
     /// <summary>Gets whether reading a file failed because it is not a description of this library.</summary>
-    private static bool IsUnreadable(Exception exception) => exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException or ArgumentException;
+    public static bool IsUnreadable(Exception exception) => exception is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException or ArgumentException;
 
     private static (string Name, int Major, int Minor) GetVersion(JsonElement contract)
     {
@@ -128,7 +143,7 @@ internal static class PublishedContract
     private static string GetText(JsonElement value, string name) => value.GetProperty(name).GetString() ?? throw new FormatException($"The member '{name}' is null.");
 
     /// <summary>Finds the line of the last text that comes after the ones before it. The file can have another format, then the line is less exact.</summary>
-    private static int FindLine(string text, string[] place)
+    public static int FindLine(string text, string[] place)
     {
         var position = 0;
         foreach (var item in place)

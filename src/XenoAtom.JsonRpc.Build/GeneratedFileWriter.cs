@@ -12,13 +12,13 @@ using System.Threading;
 namespace XenoAtom.JsonRpc.Build;
 
 /// <summary>
-/// Writes the files of an assembly, and compares the descriptions of contracts with the published ones. The MSBuild task only calls it, so the tests need no MSBuild.
+/// Writes the files of an assembly, and compares the descriptions of contracts and the schemas of records with the published ones. The MSBuild task only calls it, so the tests need no MSBuild.
 /// </summary>
 /// <param name="outputFolder">The folder for all files. It belongs to this class: other files in it are deleted.</param>
-/// <param name="contractsFolder">The folder with the published contracts. It does not need to exist.</param>
-/// <param name="updateContracts">Whether to publish the contracts.</param>
-/// <param name="reportError">Is called with the path of a published contract and its error.</param>
-/// <param name="reportPublished">Is called with the path of each published contract that was written.</param>
+/// <param name="contractsFolder">The folder with the published contracts and schemas. It does not need to exist.</param>
+/// <param name="updateContracts">Whether to publish them.</param>
+/// <param name="reportError">Is called with the path of a published file and its error.</param>
+/// <param name="reportPublished">Is called with the path of each published file that was written.</param>
 internal sealed class GeneratedFileWriter(string outputFolder, string contractsFolder, bool updateContracts, Action<string, ContractError> reportError, Action<string> reportPublished)
 {
     private const string ContractExtension = ".openrpc.json";
@@ -38,22 +38,24 @@ internal sealed class GeneratedFileWriter(string outputFolder, string contractsF
             var path = GetPath(outputFolder, file.Path);
             if (path is null)
             {
-                reportError(outputFolder, new ContractError("JRPC103", $"'{file.Path}' of a [JsonRpcGeneratedFile] is not the name of a file inside of a folder.", 0));
+                reportError(outputFolder, new ContractError(ContractError.Unreadable, $"'{file.Path}' of a [JsonRpcGeneratedFile] is not the name of a file inside of a folder.", 0));
                 continue;
             }
 
             paths.Add(path);
             if (!File.Exists(path) || File.ReadAllText(path) != file.Content) WriteFile(path, file.Content);
-            if (file.Path.EndsWith(ContractExtension, StringComparison.OrdinalIgnoreCase)) WriteContract(GetPath(contractsFolder, file.Path)!, file.Content);
+            var isSchema = PublishedSchema.IsSchema(file.Path, file.Content);
+            if (isSchema || file.Path.EndsWith(ContractExtension, StringComparison.OrdinalIgnoreCase)) Publish(GetPath(contractsFolder, file.Path)!, file.Content, isSchema);
         }
 
         if (!Directory.Exists(outputFolder)) return;
         foreach (var path in Directory.GetFiles(outputFolder, "*", SearchOption.AllDirectories).Where(path => !paths.Contains(path))) File.Delete(path);
     }
 
-    private void WriteContract(string path, string content)
+    /// <summary>Compares a contract or a schema with the published one, and publishes it when this is asked and possible.</summary>
+    private void Publish(string path, string content, bool isSchema)
     {
-        // The builds for several target frameworks run at the same time, and each of them can publish the contract. The first one writes it, and the others compare theirs with it.
+        // The builds for several target frameworks run at the same time, and each of them can publish the file. The first one writes it, and the others compare theirs with it.
         // Compared with the lock too, so nobody sees half of a file.
         using var mutex = updateContracts ? new Mutex(false, GetMutexName(path)) : null;
         var hasMutex = false;
@@ -74,10 +76,13 @@ internal sealed class GeneratedFileWriter(string outputFolder, string contractsF
             string? published = File.Exists(path) ? File.ReadAllText(path) : null;
             if (published is not null)
             {
-                var errors = PublishedContract.Check(published, content);
+                var errors = isSchema ? PublishedSchema.Check(published, content) : PublishedContract.Check(published, content);
+
+                // A contract needs a higher minor version. A schema has none: who asks for an update has seen the changes.
+                if (isSchema && updateContracts) errors.RemoveAll(static error => error.Code == ContractError.NotPublished);
                 foreach (var error in errors) reportError(path, error);
 
-                // Never over a published contract that something still needs. Git can have changed the line breaks.
+                // Never over a published file that something still needs. Git can have changed the line breaks.
                 if (errors.Count > 0 || !updateContracts || published.Replace("\r\n", "\n") == content) return;
             }
 
