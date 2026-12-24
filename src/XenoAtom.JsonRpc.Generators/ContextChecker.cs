@@ -32,8 +32,8 @@ internal sealed class ContextChecker(Compilation compilation, string contract, A
             return null;
         }
 
-        // The context of another assembly has no place in the project
-        var contextLocation = context.Locations.FirstOrDefault(static item => item.IsInSource) ?? location;
+        // The context of another project has no place in this one, also when an IDE has it open and gives its source
+        var contextLocation = context.Locations.FirstOrDefault(item => item.SourceTree is { } tree && compilation.ContainsSyntaxTree(tree)) ?? location;
         var lines = context.GetAttributes().Where(static attribute => Attributes.Is(attribute.AttributeClass, JsonSerialization, "JsonSerializableAttribute")).ToArray();
         var known = new HashSet<ITypeSymbol>(lines.Select(static line => Attributes.GetArgument(line, 0)).OfType<ITypeSymbol>(), SymbolEqualityComparer.Default);
         foreach (var type in types.Where(type => !known.Contains(type)))
@@ -48,7 +48,7 @@ internal sealed class ContextChecker(Compilation compilation, string contract, A
     {
         // Without the '?' of reference types: it makes no difference there, and is a warning in a project without nullable annotations.
         const SymbolDisplayMiscellaneousOptions nullable = SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier;
-        var name = context?.DeclaringSyntaxReferences.FirstOrDefault() is { } reference
+        var name = context?.DeclaringSyntaxReferences.FirstOrDefault() is { } reference && compilation.ContainsSyntaxTree(reference.SyntaxTree)
             ? type.ToMinimalDisplayString(compilation.GetSemanticModel(reference.SyntaxTree), reference.Span.Start, SymbolDisplayFormat.MinimallyQualifiedFormat.RemoveMiscellaneousOptions(nullable))
             : type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat.RemoveMiscellaneousOptions(nullable));
         return $"[JsonSerializable(typeof({name}))]";
