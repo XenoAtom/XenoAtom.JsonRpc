@@ -279,7 +279,7 @@ public sealed partial class OpenRpcTests
         Assert.IsFalse(Schema("Defaults").TryGetProperty("required", out _));
     }
 
-    /// <summary>As for <c>System.Text.Json</c>, a <c>[JsonIgnore]</c> also counts for what the property overrides, and an override does not inherit it.</summary>
+    /// <summary>An ignored override hides the base property of the same type. A further override does not inherit <c>[JsonIgnore]</c>.</summary>
     [TestMethod]
     public void IgnoredOverrides()
     {
@@ -296,6 +296,33 @@ public sealed partial class OpenRpcTests
         CollectionAssert.AreEqual(new[] { "ignored", "kept" }, GetMembers("Again"));
 
         string[] GetMembers(string type) => [.. Get(description, "components", "schemas", type, "properties").EnumerateObject().Select(static member => member.Name)];
+    }
+
+    /// <summary>An ignored property declared with <c>new</c> hides a base property only when both are virtual and have the same type.</summary>
+    [TestMethod]
+    public void IgnoredHidingProperties()
+    {
+        var description = Parse(Describe("""
+            [JsonRpcContract("test", 1, Json = typeof(Json))] public interface ITest { Task SetAsync(Request request, CancellationToken cancellationToken); }
+            public class Base
+            {
+                public virtual int Hidden { get; set; }
+                public virtual int OtherType { get; set; }
+                public virtual int NotVirtual { get; set; }
+                public int Plain { get; set; }
+            }
+            public class Request : Base
+            {
+                [JsonIgnore] public new virtual int Hidden { get; set; }
+                [JsonIgnore] public new virtual string? OtherType { get; set; }
+                [JsonIgnore] public new int NotVirtual { get; set; }
+                [JsonIgnore] public new virtual int Plain { get; set; }
+            }
+            [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+            [JsonSerializable(typeof(Request))] public sealed partial class Json : JsonSerializerContext;
+            """).Json);
+        var properties = Get(description, "components", "schemas", "Request", "properties");
+        CollectionAssert.AreEquivalent(new[] { "otherType", "notVirtual", "plain" }, properties.EnumerateObject().Select(static member => member.Name).ToArray());
     }
 
     /// <summary>What a schema says depends on where its type is used.</summary>

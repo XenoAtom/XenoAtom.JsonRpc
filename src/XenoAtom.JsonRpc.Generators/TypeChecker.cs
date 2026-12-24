@@ -516,20 +516,23 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     public static List<IPropertySymbol> GetAllProperties(INamedTypeSymbol type)
     {
         var result = new List<IPropertySymbol>();
-        var ignored = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var ignoredVirtuals = new Dictionary<string, ITypeSymbol>(StringComparer.Ordinal);
         for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
         {
-            foreach (var property in current.GetMembers().OfType<IPropertySymbol>().Where(static property => !property.IsStatic))
+            foreach (var property in current.GetMembers().OfType<IPropertySymbol>())
             {
-                if (GetIgnoreCondition(property) == IgnoreAlways || ignored.Contains(property))
+                if (property.IsStatic || (property.DeclaredAccessibility != Accessibility.Public && !Attributes.HasJson(property, "JsonIncludeAttribute"))) continue;
+
+                // System.Text.Json matches virtual properties by C# name and type, even if the derived property uses new instead of override.
+                var isVirtual = property.IsVirtual || property.IsOverride || property.IsAbstract;
+                if (GetIgnoreCondition(property) == IgnoreAlways)
                 {
-                    // It is the same property as the one that it overrides, so that one has no JSON either
-                    if (property.OverriddenProperty is { } overridden) ignored.Add(overridden);
+                    if (isVirtual) ignoredVirtuals[property.Name] = property.Type;
+                    continue;
                 }
-                else if (property.DeclaredAccessibility == Accessibility.Public || Attributes.HasJson(property, "JsonIncludeAttribute"))
-                {
-                    result.Add(property);
-                }
+
+                if (isVirtual && ignoredVirtuals.TryGetValue(property.Name, out var ignoredType) && SymbolEqualityComparer.Default.Equals(ignoredType, property.Type)) continue;
+                result.Add(property);
             }
         }
 
