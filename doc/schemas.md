@@ -108,7 +108,7 @@ public sealed class UnitAttribute([JsonRpcSchemaKeyword("x-unit")] string unit) 
 
 On a property, `[Unit("s")]` adds `"x-unit": "s"` to its schema.
 
-- Start the keyword with `x-`. Follow it with 1 to 126 lowercase ASCII letters, digits or hyphens. The generator reserves `x-enum-descriptions` for enum documentation and `x-jsonrpc-schema` to identify its files.
+- Start the keyword with `x-`. Follow it with 1 to 126 lowercase ASCII letters, digits or hyphens. The generator reserves `x-enum-descriptions` for enum documentation, `x-jsonrpc-schema` to identify its files and `x-replaced-by` for [replaced members](#replace-a-member).
 - The generator reads arguments where you use the attribute. It does not run constructors. Do not initialize a keyword property or set it in the constructor.
 - The generator omits `null`, `false` and properties not set at the point of use. It writes enum values by name.
 - The default target, `JsonRpcSchemaTarget.Value`, describes the record or property. Use `Text` for a string or each string in a list. Use `Keys` for dictionary keys. A key keyword appears on the dictionary, beside `additionalProperties`.
@@ -137,7 +137,7 @@ A schema has no version. A compatible change still needs an explicit update so t
 
 | Code | Problem | What to do |
 | :--- | :--- | :--- |
-| `JRPC101` | A change could invalidate existing JSON or change its meaning. Removing a published schema also causes this error. | Undo the change or use a new name. If nobody uses the old schema, delete its file before publishing again. |
+| `JRPC101` | A change could invalidate existing JSON or change its meaning. Removing a published schema also causes this error. | Undo the change, or [replace the member](#replace-a-member). If nobody uses the old schema, delete its file before publishing again. |
 | `JRPC102` | A compatible change has not been published. | Review the changes, build with `-p:UpdateContracts=true` and commit the file. |
 | `JRPC103` | The published file is unreadable or is not the expected schema. | Restore it or move it out of the way before publishing. |
 
@@ -149,7 +149,8 @@ An update never overwrites a file with `JRPC101` or `JRPC103`. The [contract fil
 | :--- | :--- |
 | Add a member with a default, or make a required member optional. | Compatible |
 | Add a required member, or make an optional member required. | Breaking |
-| Remove or rename a member. | Breaking |
+| Remove or rename a member. | Breaking, unless the published schema marks the member as [replaced](#replace-a-member). |
+| Mark a member as replaced, name another replacement or remove the mark. | Compatible |
 | Change a type, even to a wider numeric type. | Breaking |
 | Allow null, add an enum value or relax a limit. | Compatible |
 | Forbid null, remove or rename an enum value, or tighten a limit. | Breaking |
@@ -159,6 +160,40 @@ An update never overwrites a file with `JRPC101` or `JRPC103`. The [contract fil
 
 Changing descriptions or reordering members or enum values does not require an update.
 
+### Replace a member
+
+A published member keeps its name and its type. When you need another name or another type, add a new member beside the old one. Mark the old one with `[ReplacedBy]`:
+
+```csharp
+/// <summary>The cities whose time is shown below the dial. The small clocks replace them.</summary>
+[ReplacedBy(nameof(SmallClocks)), MaxCount(4), StringLength(40, MinimumLength = 1)]
+public IReadOnlyList<string> Cities { get; init; } = [];
+
+/// <summary>The clocks below the dial, each with a name that you choose.</summary>
+[MaxCount(4)]
+public Dictionary<string, SmallClock> SmallClocks { get; init; } = [];
+```
+
+Here, `SmallClock` is another record. The mark adds `"deprecated": true` and `"x-replaced-by": "smallClocks"` to the schema of `cities`. These keywords are information for editors and programs. The old member stays valid, with the same type and the same limits. `deprecated` comes from a later draft of JSON Schema, and draft 7 validators ignore it.
+
+> [!IMPORTANT]
+> The library does not convert values. Your program reads the old member and decides what its value means for the new one.
+
+- Pass the C# name of a public property of the root record. The property can be inherited or positional. The schema contains its JSON name.
+- Several properties can name the same replacement.
+- An override inherits the mark, as it inherits limits.
+- The replacement cannot be marked itself. When you replace it later, change the older marks so that they name the newest property.
+- A property of a record in a dictionary cannot have the mark.
+
+Remove the old property in a later version, when no file needs it any more:
+
+1. Publish the schema with the mark and commit it. Without a published mark, the removal causes `JRPC101`.
+2. Remove the property. The build reports `JRPC102`.
+3. Publish the schema again.
+
+> [!WARNING]
+> After the removal, the schema rejects files that still contain the old member. **Never use its name again**, not even in a much later version. The build compares the record only with the last published schema, which no longer contains the removed member. So the build cannot report that an old file has a value of another type or with another meaning under this name.
+
 ## Errors of the build
 
 | Code | Problem | What to do |
@@ -167,6 +202,6 @@ Changing descriptions or reordering members or enum values does not require an u
 | `JRPC013` | A record, property or enum member has no description. | Add a `<summary>` or a positional `<param>`. |
 | `JRPC014` | A type, member or constructor cannot be represented. | Check the [allowed types](#types) and the reason in the message. |
 | `JRPC015` | A default is missing, unsupported or outside the limits. | Check [default values](#default-values). |
-| `JRPC016` | A limit or keyword is invalid or does not apply to the member. | Check [limits](#limits) and [keywords](#keywords-of-your-own). |
+| `JRPC016` | A limit, a keyword or a `[ReplacedBy]` is invalid or does not apply to the member. | Check [limits](#limits), [keywords](#keywords-of-your-own) and [replaced members](#replace-a-member). |
 
 See [contract diagnostics](contracts.md#errors-of-the-build) for errors in names, attributes, duplicate JSON names and the JSON context.

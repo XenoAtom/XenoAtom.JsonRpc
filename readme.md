@@ -141,7 +141,7 @@ For two processes or two computers, only the transport is another one: see [Tran
 | [Connections](doc/connections.md) | Life of a connection, errors, deadlines, cancellation, reconnection, permissions, streams, objects, groups, threads, tracing and limits |
 | [Transports](doc/transports.md) | WebSocket, streams and pipes, memory, and how to write your own |
 | [Contract files](doc/contract-files.md) | Descriptions, publishing, compatible changes, `rpc.discover`, and calls without the interface |
-| [Schemas of records](doc/schemas.md) | `[JsonRpcSchema]`, descriptions, default values, limits, keywords of your own, and the errors `JRPC012` to `JRPC016` |
+| [Schemas of records](doc/schemas.md) | `[JsonRpcSchema]`, descriptions, default values, limits, keywords of your own, replaced members, and the errors `JRPC012` to `JRPC016` |
 | [Messages](doc/messages.md) | What is on the wire, for the other side in another language |
 
 [HelloRpc](samples/HelloRpc/Program.cs) is a complete sample in one file.
