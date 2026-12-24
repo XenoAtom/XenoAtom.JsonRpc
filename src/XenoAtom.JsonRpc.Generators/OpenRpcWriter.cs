@@ -245,7 +245,8 @@ internal sealed class OpenRpcWriter
         _json.EndObject();
     }
 
-    private static (string Type, (string Name, string Json)[] Others) GetSimpleSchema(TypeShape shape) => shape switch
+    /// <summary>Gets the type of a schema and its other keywords. They are a part of each published file, so they never change.</summary>
+    public static (string Type, (string Name, string Json)[] Others) GetSimpleSchema(TypeShape shape) => shape switch
     {
         TypeShape.Boolean => ("boolean", []),
         TypeShape.Byte => GetRange("0", "255"),

@@ -35,8 +35,8 @@ internal sealed class ContractParser
         _attribute = attribute;
         _compilation = compilation;
         _cancellationToken = cancellationToken;
-        _name = ReadArgument(attribute, "name", contract) as string ?? "";
-        _version = ReadArgument(attribute, "version", contract) as int? ?? 0;
+        _name = _diagnostics.ReadArgument(attribute, "name", contract) as string ?? "";
+        _version = _diagnostics.ReadArgument(attribute, "version", contract) as int? ?? 0;
         _minor = Attributes.GetProperty(attribute, "Minor") as int? ?? 0;
         _maxAttachments = Attributes.GetProperty(attribute, "MaxAttachments") as int? ?? 0;
         _wireName = _version >= 2 ? $"{_name}.v{_version}" : _name;
@@ -51,12 +51,8 @@ internal sealed class ContractParser
     {
         if (context.SemanticModel.GetDeclaredSymbol(context.Node, cancellationToken) is not INamedTypeSymbol contract) return null;
 
-        // The compiler reports an attribute without a constructor, for example while its arguments are typed.
-        var attributes = Attributes.FindAll(contract, "JsonRpcContractAttribute").ToArray();
-        if (attributes.Length == 0 || attributes[0].AttributeConstructor is null) return null;
-
-        // A partial interface has several declarations, and only one of them is read.
-        if (attributes[0].ApplicationSyntaxReference is not { } reference || reference.SyntaxTree != context.Node.SyntaxTree || !context.Node.Span.Contains(reference.Span)) return null;
+        var attributes = Attributes.FindAt(context.Node, contract, "JsonRpcContractAttribute");
+        if (attributes.Length == 0) return null;
 
         var parser = new ContractParser(contract, attributes[0], context.SemanticModel.Compilation, cancellationToken);
         if (attributes.Length > 1) parser.ReportContract("it has more than one attribute that makes it a contract");
@@ -80,7 +76,7 @@ internal sealed class ContractParser
         }
 
         _diagnostics.Fallback = null;
-        var context = _contextTypes.Count == 0 ? null : new ContextChecker(_compilation, _name, _attribute, _diagnostics).Check(_contextTypes, _types.HasEnumWithoutConverter);
+        var context = _contextTypes.Count == 0 ? null : new ContextChecker(_compilation, "contract", _name, _attribute, _diagnostics).Check(_contextTypes, _types.HasEnumWithoutConverter);
         if (_diagnostics.Count > 0) return new ContractResult(null, _diagnostics.ToArray());
 
         var code = TypeChecker.GetCode(_contract);
@@ -107,12 +103,6 @@ internal sealed class ContractParser
     private void ReportContract(string reason) => _diagnostics.Report(Diagnostics.InvalidContract, _contract, _contract.Name, reason);
 
     private void Report(ISymbol symbol, string reason) => _diagnostics.Report(Diagnostics.UnsupportedMember, symbol, symbol.Name, reason);
-
-    private object? ReadArgument(AttributeData attribute, string parameter, ISymbol owner)
-    {
-        if (!Attributes.TryGetArgument(attribute, parameter, out var value)) _diagnostics.Report(Diagnostics.UnreadableAttribute, Attributes.GetLocation(attribute) ?? owner.Locations.FirstOrDefault(), attribute.AttributeClass?.Name ?? "", parameter);
-        return value;
-    }
 
     private void CheckContract()
     {
@@ -299,7 +289,7 @@ internal sealed class ContractParser
 
         var attribute = attributes[0];
         var errors = _diagnostics.Count;
-        var name = ReadArgument(attribute, "name", method) as string ?? "";
+        var name = _diagnostics.ReadArgument(attribute, "name", method) as string ?? "";
         if (_diagnostics.Count > errors) return null;
         if (!Names.IsWireName(name))
         {

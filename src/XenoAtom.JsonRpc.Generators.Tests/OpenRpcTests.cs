@@ -195,7 +195,7 @@ public sealed partial class OpenRpcTests
     internal static void AssertSame(JsonElement expected, JsonElement actual) =>
         Assert.IsTrue(JsonElement.DeepEquals(expected, actual), $"Expected: {expected.GetRawText()}\nActual: {actual.GetRawText()}");
 
-    private static JsonElement ReadResource(string name)
+    internal static JsonElement ReadResource(string name)
     {
         using var stream = typeof(OpenRpcTests).Assembly.GetManifestResourceStream(name)!;
         using var document = JsonDocument.Parse(stream);

@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace XenoAtom.JsonRpc.Generators;
 
 /// <summary>
-/// Checks the types of a contract, and describes them. All of them are written by one side and read by the other one, in C# or in another language,
+/// Checks the types of a contract or of a schema, and describes them. All of them are written by one side and read by the other one, in C# or in another language,
 /// so everything that would get lost on the way is an error.
 /// </summary>
 internal sealed class TypeChecker(Compilation compilation, string contract, int maxAttachments, DiagnosticBag diagnostics, CancellationToken cancellationToken)
@@ -34,6 +34,9 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     private readonly HashSet<ITypeSymbol> _known = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> _open = new(SymbolEqualityComparer.Default);
 
+    /// <summary>Gets whether the types are those of a schema, which has no attachments and no objects with a connection. <see cref="SchemaParser"/> checks what else a schema cannot have.</summary>
+    public bool IsSchema { get; init; }
+
     /// <summary>Gets whether an enum needs a context that writes it as text.</summary>
     public bool HasEnumWithoutConverter { get; private set; }
 
@@ -51,6 +54,9 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         foreach (var type in answers) AddUsage(type, TypeUsage.Answer);
         return _definitions.Values.OrderBy(static definition => definition.Code, StringComparer.Ordinal).ToEquatableArray();
     }
+
+    /// <summary>Gets an enum or an object that was found, or null when it has an error itself.</summary>
+    public TypeDefinition? Find(ITypeSymbol type) => _definitions.TryGetValue(GetCode(type), out var definition) ? definition : null;
 
     private void AddUsage(TypeReference type, TypeUsage usage)
     {
@@ -90,6 +96,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
 
         // Without nullable annotations, System.Text.Json accepts null too.
         var canBeNull = type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.NotAnnotated;
+        if (IsSchema && (_attachments.TryGet(type, out _) || IsConnectedObject(type))) return Fail("only a contract can have attachments and objects with a connection of their own");
         if (_attachments.TryGet(type, out var attachment)) return CheckAttachment(type, attachment, owner) ? Create(TypeShape.Attachment) : null;
         if (IsConnectedObject(type))
         {
@@ -116,7 +123,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         }
 
         if (named.IsGenericType) return CheckCollection(named);
-        if (IsFromSystem(named)) return Fail("of the types of .NET, only bool, numbers, string, Guid, DateTime, DateTimeOffset, TimeSpan, enums, arrays, ReadOnlyMemory, List, IReadOnlyList, IEnumerable, Dictionary and IReadOnlyDictionary are possible");
+        if (IsFromSystem(named)) return Fail(IsSchema ? "of the types of .NET, only bool, numbers, string, enums, arrays, lists and Dictionary are possible" : "of the types of .NET, only bool, numbers, string, Guid, DateTime, DateTimeOffset, TimeSpan, enums, arrays, ReadOnlyMemory, List, IReadOnlyList, IEnumerable, Dictionary and IReadOnlyDictionary are possible");
         var hasDerivedTypes = Attributes.HasJson(named, "JsonDerivedTypeAttribute") || Attributes.HasJson(named, "JsonPolymorphicAttribute");
         if (named.TypeKind is not (TypeKind.Class or TypeKind.Struct) && !(named.TypeKind == TypeKind.Interface && hasDerivedTypes))
             return Fail("only classes, records, structs, interfaces with [JsonDerivedType], and as the result of a method interfaces with [JsonRpcObject] are possible");
@@ -155,7 +162,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         }
     }
 
-    private void Report(ISymbol owner, ITypeSymbol type, string reason) => diagnostics.Report(Diagnostics.UnsupportedType, owner, type.ToDisplayString(), reason);
+    private void Report(ISymbol owner, ITypeSymbol type, string reason) => diagnostics.Report(IsSchema ? Diagnostics.UnsupportedSchemaType : Diagnostics.UnsupportedType, owner, type.ToDisplayString(), reason);
 
     private static bool IsGenericCollection(INamedTypeSymbol type) => type.ContainingType is null && type.ContainingNamespace.ToDisplayString() == "System.Collections.Generic";
 
@@ -385,7 +392,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         foreach (var attribute in symbol.GetAttributes())
         {
             if (Attributes.IsOrDerivesFromJson(attribute.AttributeClass) && !IsKnown(attribute, symbol, valueType))
-                Report(symbol, type, $"[{attribute.AttributeClass!.Name.Replace("Attribute", "")}] changes the JSON in a way that the description of the contract does not say");
+                Report(symbol, type, $"[{attribute.AttributeClass!.Name.Replace("Attribute", "")}] changes the JSON in a way that the description of the {(IsSchema ? "schema" : "contract")} does not say");
         }
     }
 
@@ -463,11 +470,11 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     }
 
     /// <summary>Gets the public properties, without those that another one overrides or hides.</summary>
-    private static List<IPropertySymbol> GetProperties(List<IPropertySymbol> properties) =>
+    public static List<IPropertySymbol> GetProperties(List<IPropertySymbol> properties) =>
         properties.Where(static property => property.DeclaredAccessibility == Accessibility.Public).GroupBy(static property => property.Name, StringComparer.Ordinal).Select(static group => group.First()).ToList();
 
     /// <summary>Gets the properties that <c>System.Text.Json</c> sees, those of the type before those of its base classes.</summary>
-    private static List<IPropertySymbol> GetAllProperties(INamedTypeSymbol type)
+    public static List<IPropertySymbol> GetAllProperties(INamedTypeSymbol type)
     {
         var result = new List<IPropertySymbol>();
         for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)

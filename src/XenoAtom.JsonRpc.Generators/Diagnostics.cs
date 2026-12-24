@@ -17,6 +17,7 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor UnreadableAttribute = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' needs a parameter '{1}': the generator cannot find the value otherwise");
     public static readonly DiagnosticDescriptor ChangedArgument = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' must pass its parameter '{1}' unchanged to the parameter '{1}' of its base: the generator reads the value where the attribute is used, and does not run the constructor");
     public static readonly DiagnosticDescriptor PropertySetInConstructor = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' cannot set '{1}', because the generator does not run it: set '{1}' where the attribute is used");
+    public static readonly DiagnosticDescriptor KeywordWithInitialValue = Error("JRPC001", "Unreadable attribute", "'{0}' of '{1}' cannot have an initial value: the generator reads the value where the attribute is used, and a property that is not set there has no keyword in the schema");
     public static readonly DiagnosticDescriptor DuplicateMethod = Error("JRPC002", "Two methods with the same name", "The contract has more than one method with the name '{0}'");
     public static readonly DiagnosticDescriptor DuplicateContract = Error("JRPC002", "Two contracts with the same name", "The project has more than one contract with the name '{0}' and this version. Upper and lower case make no difference, because each contract has a file with its description");
     public static readonly DiagnosticDescriptor InvalidContract = Error("JRPC003", "Interface that cannot be a contract", "'{0}' cannot be a contract: {1}");
@@ -24,14 +25,20 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor CancellationToken = Error("JRPC004", "CancellationToken expected", "The last parameter of '{0}' must be a CancellationToken, and no other one can be");
     public static readonly DiagnosticDescriptor UnsupportedType = Error("JRPC005", "Type not allowed in a contract", "The type '{0}' is not allowed in a contract: {1}");
     public static readonly DiagnosticDescriptor DuplicateJsonName = Error("JRPC006", "Two members with the same JSON name", "'{0}' has more than one member with the JSON name '{1}'");
-    public static readonly DiagnosticDescriptor MissingSerializable = Error("JRPC007", "Missing [JsonSerializable]", "The contract '{0}' uses the type '{1}': add {2} to '{3}'");
-    public static readonly DiagnosticDescriptor MissingContext = Error("JRPC007", "Missing JsonSerializerContext", "The contract '{0}' needs a JsonSerializerContext: set Json = typeof(...) in its attribute to one with {1}");
-    public static readonly DiagnosticDescriptor InvalidContext = Error("JRPC007", "Invalid JsonSerializerContext", "'{0}' cannot be the Json of a contract: it must derive from JsonSerializerContext, be public or internal, and not be generic");
-    public static readonly DiagnosticDescriptor ContextOptions = Error("JRPC008", "JsonSerializerContext with other settings", "The context '{0}' of a contract needs other settings: {1}");
+    public static readonly DiagnosticDescriptor MissingSerializable = Error("JRPC007", "Missing [JsonSerializable]", "The {0} uses the type '{1}': add {2} to '{3}'");
+    public static readonly DiagnosticDescriptor MissingContext = Error("JRPC007", "Missing JsonSerializerContext", "The {0} needs a JsonSerializerContext: set Json = typeof(...) in its attribute to one with {1}");
+    public static readonly DiagnosticDescriptor InvalidContext = Error("JRPC007", "Invalid JsonSerializerContext", "'{0}' cannot be the Json of a {1}: it must derive from JsonSerializerContext, be public or internal, and not be generic");
+    public static readonly DiagnosticDescriptor ContextOptions = Error("JRPC008", "JsonSerializerContext with other settings", "The context '{0}' of a {1} needs other settings: {2}");
     public static readonly DiagnosticDescriptor AttachmentNotAllowed = Error("JRPC009", "Attachment in a contract without attachments", "'{0}' is an attachment, so the contract '{1}' needs a MaxAttachments above 0");
     public static readonly DiagnosticDescriptor InvalidConverter = Error("JRPC009", "Invalid converter of an attachment", "'{0}' cannot be the converter of the attachment '{1}': it must derive from JsonConverter<{1}>, not be abstract, and have a public constructor without parameters");
     public static readonly DiagnosticDescriptor OneWayWithResult = Error("JRPC010", "[OneWay] with a result", "'{0}' has a [OneWay], so it gets no answer and must return Task or ValueTask");
     public static readonly DiagnosticDescriptor InvalidObject = Error("JRPC011", "Object with a connection of its own that is not possible", "'{0}' is an object with a connection of its own: {1}");
+    public static readonly DiagnosticDescriptor DuplicateSchema = Error("JRPC002", "Two schemas with the same name", "The project has more than one schema with the name '{0}'. Upper and lower case make no difference, because each schema has a file");
+    public static readonly DiagnosticDescriptor InvalidSchema = Error("JRPC012", "Class that cannot have a schema", "'{0}' cannot have a schema: {1}");
+    public static readonly DiagnosticDescriptor MissingDescription = Error("JRPC013", "Missing description", "'{0}' needs a <summary>: the schema '{1}' describes each of its parts");
+    public static readonly DiagnosticDescriptor UnsupportedSchemaType = Error("JRPC014", "Type not allowed in a schema", "The type '{0}' is not allowed in a schema: {1}");
+    public static readonly DiagnosticDescriptor InvalidDefault = Error("JRPC015", "Invalid default value", "'{0}' has no default value that a schema can have: {1}");
+    public static readonly DiagnosticDescriptor InvalidLimit = Error("JRPC016", "Invalid limit or keyword", "[{0}] is not possible for '{1}': {2}");
 
     private static DiagnosticDescriptor Error(string id, string title, string message) => new(id, title, message, "XenoAtom.JsonRpc", DiagnosticSeverity.Error, isEnabledByDefault: true);
 }
@@ -56,7 +63,7 @@ internal sealed record LocationModel(string Path, TextSpan Span, LinePositionSpa
 }
 
 /// <summary>
-/// Collects the errors of one contract.
+/// Collects the errors of one contract or schema.
 /// </summary>
 internal sealed class DiagnosticBag
 {
@@ -72,6 +79,13 @@ internal sealed class DiagnosticBag
 
     public void Report(DiagnosticDescriptor descriptor, Location? location, params string[] arguments) =>
         _items.Add(new DiagnosticModel(descriptor, LocationModel.From(location ?? Fallback), new EquatableArray<string>(arguments)));
+
+    /// <summary>Reads an argument of the constructor by the name of its parameter. It is an error when the constructor does not have the parameter.</summary>
+    public object? ReadArgument(AttributeData attribute, string parameter, ISymbol owner)
+    {
+        if (!Attributes.TryGetArgument(attribute, parameter, out var value)) Report(Diagnostics.UnreadableAttribute, Attributes.GetLocation(attribute) ?? owner.Locations.FirstOrDefault(), attribute.AttributeClass?.Name ?? "", parameter);
+        return value;
+    }
 
     public EquatableArray<DiagnosticModel> ToArray() => _items.ToEquatableArray();
 }
