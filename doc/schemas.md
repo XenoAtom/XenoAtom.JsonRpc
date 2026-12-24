@@ -1,6 +1,6 @@
 # Schemas of records
 
-Use `[JsonRpcSchema]` to describe a JSON file that people edit by hand. The generator produces a [JSON Schema](https://json-schema.org/draft-07) (draft 7) from a C# record. Once you publish the schema, the build checks that a new version of the record can still read existing files.
+Use `[JsonRpcSchema]` to describe a JSON file that people edit by hand. The generator produces a [JSON Schema](https://json-schema.org/draft-07) (draft 7) from a C# record. Once you publish the schema, the build checks changes to the record against that schema.
 
 You do not need a JSON-RPC contract. This example uses `System.ComponentModel.DataAnnotations`, `System.Text.Json.Serialization` and `XenoAtom.JsonRpc`.
 
@@ -149,7 +149,7 @@ An update never overwrites a file with `JRPC101` or `JRPC103`. The [contract fil
 | :--- | :--- |
 | Add a member with a default, or make a required member optional. | Compatible |
 | Add a required member, or make an optional member required. | Breaking |
-| Remove or rename a member. | Breaking, unless the published schema marks the member as [replaced](#replace-a-member). |
+| Remove a member. | Breaking, unless the last published schema marks that root member as [replaced](#replace-a-member). |
 | Mark a member as replaced, name another replacement or remove the mark. | Compatible |
 | Change a type, even to a wider numeric type. | Breaking |
 | Allow null, add an enum value or relax a limit. | Compatible |
@@ -158,7 +158,7 @@ An update never overwrites a file with `JRPC101` or `JRPC103`. The [contract fil
 | Add, change or remove an application keyword on a member, its elements or its keys. | Breaking |
 | Add, change or remove an application keyword on a record, including a dictionary value. | Compatible |
 
-Changing descriptions or reordering members or enum values does not require an update.
+Renaming a JSON member counts as removing the old member and adding a new one. Changing descriptions or reordering members or enum values does not require an update.
 
 ### Replace a member
 
@@ -174,25 +174,26 @@ public IReadOnlyList<string> Cities { get; init; } = [];
 public Dictionary<string, SmallClock> SmallClocks { get; init; } = [];
 ```
 
-Here, `SmallClock` is another record. The mark adds `"deprecated": true` and `"x-replaced-by": "smallClocks"` to the schema of `cities`. These keywords are information for editors and programs. The old member stays valid, with the same type and the same limits. `deprecated` comes from a later draft of JSON Schema, and draft 7 validators ignore it.
+Here, `SmallClock` is another record. The mark adds `"deprecated": true` and `"x-replaced-by": "smallClocks"` to the schema of `cities`. These keywords inform editors and programs about the replacement. Neither keyword changes which values are valid in draft 7. The old member keeps its type and limits.
 
 > [!IMPORTANT]
 > The library does not convert values. Your program reads the old member and decides what its value means for the new one.
 
-- Pass the C# name of a public property of the root record. The property can be inherited or positional. The schema contains its JSON name.
+- Put `[ReplacedBy]` on the old property or on its positional parameter, not both.
+- Pass the C# name of a different public property of the root record. It can be inherited or positional. It must appear in the JSON. The schema uses its JSON name.
 - Several properties can name the same replacement.
-- An override inherits the mark, as it inherits limits.
+- An override inherits the mark unless it supplies its own.
 - The replacement cannot be marked itself. When you replace it later, change the older marks so that they name the newest property.
 - A property of a record in a dictionary cannot have the mark.
 
-Remove the old property in a later version, when no file needs it any more:
+The build checks `x-replaced-by` in the last published schema. `deprecated` alone does not permit removal. If you publish a schema without the mark, removing the member causes `JRPC101`.
 
-1. Publish the schema with the mark and commit it. Without a published mark, the removal causes `JRPC101`.
-2. Remove the property. The build reports `JRPC102`.
+1. Publish the schema with the mark and commit it.
+2. In a later version, remove the old property when no file needs it anymore. The build reports `JRPC102`.
 3. Publish the schema again.
 
 > [!WARNING]
-> After the removal, the schema rejects files that still contain the old member. **Never use its name again**, not even in a much later version. The build compares the record only with the last published schema, which no longer contains the removed member. So the build cannot report that an old file has a value of another type or with another meaning under this name.
+> After removal, the schema rejects files that still contain the old member. **Never reuse its JSON name.** Once you publish the removal, the build has no record of the old name. It cannot tell that values in older files may have a different type or meaning.
 
 ## Errors of the build
 
@@ -202,6 +203,6 @@ Remove the old property in a later version, when no file needs it any more:
 | `JRPC013` | A record, property or enum member has no description. | Add a `<summary>` or a positional `<param>`. |
 | `JRPC014` | A type, member or constructor cannot be represented. | Check the [allowed types](#types) and the reason in the message. |
 | `JRPC015` | A default is missing, unsupported or outside the limits. | Check [default values](#default-values). |
-| `JRPC016` | A limit, a keyword or a `[ReplacedBy]` is invalid or does not apply to the member. | Check [limits](#limits), [keywords](#keywords-of-your-own) and [replaced members](#replace-a-member). |
+| `JRPC016` | A limit, a keyword or a replacement is invalid or does not apply to the member. | Check [limits](#limits), [keywords](#keywords-of-your-own) and [replaced members](#replace-a-member). |
 
 See [contract diagnostics](contracts.md#errors-of-the-build) for errors in names, attributes, duplicate JSON names and the JSON context.

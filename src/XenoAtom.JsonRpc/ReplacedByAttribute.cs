@@ -5,14 +5,15 @@
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
-/// Marks a property of a record with a <see cref="JsonRpcSchemaAttribute"/> as replaced by another property of the same record.
-/// Once the schema is published with the mark, a later version of the record can remove the property.
+/// Marks a property as replaced by another property of the same root record.
+/// The build allows removal of the old property only if the last published schema marks it as replaced.
 /// </summary>
-/// <param name="name">The C# name of the property that replaces this one, for example <c>nameof(Sources)</c>. It must be a public property of the same record that is in its JSON and is not replaced itself.</param>
+/// <param name="name">The C# name of the replacement, for example <c>nameof(Sources)</c>. It must name a different public property in the same record's JSON. The replacement cannot itself be marked as replaced.</param>
 /// <remarks>
-/// The generator adds <c>"deprecated": true</c> and <c>"x-replaced-by"</c> with the JSON name of the other property to the schema.
-/// The mark is only for the properties of the root record, and not for those of a record in a dictionary.
-/// It does not change how JSON is read, and it does not convert values. Never use the name of a removed property again.
+/// On a record with <see cref="JsonRpcSchemaAttribute"/>, apply the mark to the old property or its positional parameter, not both.
+/// A property of a dictionary entry cannot have a replacement.
+/// The generator writes <c>"deprecated": true</c> and <c>"x-replaced-by"</c> with the JSON name of the replacement.
+/// The attribute does not change how JSON is read or convert values. Never reuse the JSON name of a removed property.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
 public sealed class ReplacedByAttribute(string name) : Attribute
