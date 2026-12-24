@@ -1,6 +1,8 @@
 # Schemas of records
 
-Some JSON is not a message: the settings of a program, for example. It is in a file, people write it by hand, and a newer version of the program must still read it. The generator describes such a record with a [JSON Schema](https://json-schema.org/draft-07) (draft 7), and the build finds the changes that would break the files of your users.
+Use `[JsonRpcSchema]` to describe a JSON file that people edit by hand. The generator produces a [JSON Schema](https://json-schema.org/draft-07) (draft 7) from a C# record. Once you publish the schema, the build checks that a new version of the record can still read existing files.
+
+You do not need a JSON-RPC contract. This example uses `System.ComponentModel.DataAnnotations`, `System.Text.Json.Serialization` and `XenoAtom.JsonRpc`.
 
 ```csharp
 /// <summary>How the clock looks.</summary>
@@ -34,59 +36,67 @@ public enum HandColor
 public sealed partial class ClockJson : JsonSerializerContext;
 ```
 
-The schema has everything that somebody needs to write the JSON: the descriptions, the default values, the limits and the values of the enums. [HelloRpc](../samples/HelloRpc/contracts/sample.clock.settings.schema.json) has the one of this record.
-
-The record needs no contract. It can be in a project that only uses the package for its schemas.
+See the [generated schema](../samples/HelloRpc/contracts/sample.clock.settings.schema.json) in HelloRpc. It describes each type in place, without `$ref`. It rejects unknown properties on records. A dictionary accepts arbitrary keys and describes the record at each key with `additionalProperties`.
 
 > [!WARNING]
-> The schema only describes the limits. `System.Text.Json` does not check `[Range]`, `[StringLength]` or `[MaxCount]` when it reads the JSON. Check the values in your program, or use a library that validates JSON with a schema.
+> Generating a schema does not change how `System.Text.Json` reads a file. For example, the default context can ignore unknown members and does not enforce the limits below. Validate the JSON against the schema or check the values in your program.
 
 ## The record
 
-- It is a class or a record, `public` or `internal`, and not generic.
-- It has a value without any JSON. So the record itself has no required member.
-- It has no constructor with a body, because the generator would not see what this constructor sets. A positional record is possible.
-- The record, its base classes, its enums and the records inside of it are in the same project. Their comments and initial values are only in the source.
-- **Each part has a `<summary>`:** the record, its properties, and the values of its enums. For a positional record, `<param>` describes a property.
-- `Json` is the `JsonSerializerContext` with the record. The rules of [the JSON context](contracts.md#the-json-context) and of [classes and records](contracts.md#classes-and-records) are the same as in a contract.
+- Use a public or internal class or record. It can be nested, but neither it nor its enclosing types can be generic or file-local.
+- Choose a [name](contracts.md#names) that is unique in the project, ignoring case. Omit the `.schema.json` extension.
+- Set `Json` to a [JSON context](contracts.md#the-json-context) that includes the record. Use camel case for property names. Set `UseStringEnumConverter = true` if you use enums.
+- Declare the record, its base classes, its enums and any nested records in the same project. The generator needs their source code.
+- Add a `<summary>` to each record, each JSON property and each enum member. Use `<param>` on a positional record to describe its parameters.
+- Use public auto-properties with a public `set` or `init`. A positional record can declare properties through its parameters. The generator cannot evaluate accessor bodies, constructor bodies or arguments to base constructors.
+- The root record must accept `{}`. Only records stored in a dictionary can have [required members](contracts.md#members-that-can-be-left-out).
 
 ### Types
 
-Only types that a person can write as text are possible.
-
-| Allowed | Notes |
+| Member type | Rules |
 | :--- | :--- |
-| `bool`, `string` and all number types | Also with `?` |
-| Enums | Also with `?`, but not with `[Flags]`. Use a list of the enum instead. |
-| Arrays, `List<T>`, `IReadOnlyList<T>` and the other lists of a contract | The values are one of the types above, and cannot be null. The list cannot be null either. |
-| `Dictionary<string, T>`, `IReadOnlyDictionary<string, T>` | The values are records. The dictionary cannot be null. |
+| `bool`, `string`, `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal` | Each can be nullable. Numbers must be finite. |
+| Enum | It can be nullable. It must have at least one member and no aliases or `[Flags]`. Use a list for multiple choices. |
+| One-dimensional array, `List<T>`, `IReadOnlyList<T>`, `IEnumerable<T>`, `ReadOnlyMemory<T>` | Elements must be booleans, numbers, strings or enum values. The binary types `byte[]` and `ReadOnlyMemory<byte>` are not supported. |
+| `Dictionary<string, T>`, `IReadOnlyDictionary<string, T>` | Each value must be a record or class. A nested record is allowed only as a dictionary value. |
 
-A record inside of another one is only possible in a dictionary. There it has a key that keeps its meaning when others are added or removed. Its members can be required, because it only exists when somebody writes it.
+Collections and their elements cannot be null. Use an empty collection instead. A dictionary key identifies its record even when other entries are added or removed.
 
-At most 6 objects, dictionaries and lists can be inside of each other, and the schema has at most 32 KiB.
+A schema can contain at most six levels. The root counts as one level. Each dictionary, record and list adds one level. The UTF-8 document must fit in 32 KiB.
+
+The schema records the numeric type in `format`. Not all validators enforce numeric formats or preserve the precision of large integers. Check that the values fit the .NET type before using them.
 
 ### Default values
 
-The initial value of a property is its default value in the schema. It must be a constant, `null` where the type allows it, or `[]` for a list or a dictionary. A property without an initial value has the default value of its type: 0, `false` or `null`. For an enum, 0 must be one of its values.
+The default describes the value the program uses when a member is missing. It does not insert a value into the JSON.
+
+- Use a constant, `null` for a nullable type, or `[]` for an empty list or dictionary. For a positional record, use a parameter default.
+- Without an initializer, a number is zero, a boolean is `false`, a nullable property is `null`, and `ReadOnlyMemory<T>` is empty. A non-nullable reference needs an initializer.
+- An enum default must name a declared value. If you rely on the implicit default, the enum must have a member with value zero.
+- Defaults must satisfy the limits. Required members have no default in the schema.
 
 > [!NOTE]
-> On .NET 10, an `init` property loses its initial value when its member is missing. The generator reports this as `JRPC005`. Use `set` there, or a positional record.
+> On .NET 10, an `init` property loses its initial value when its member is missing. The generator reports `JRPC014` for schemas. Use `set` or a positional parameter with a default value.
 
 ### Limits
 
-| Attribute | On | In the schema |
+| Attribute | Applies to | Schema keywords |
 | :--- | :--- | :--- |
-| `[Range(1, 24)]` | A number, or a list of numbers | `minimum` and `maximum`. An infinite `double` means that there is no limit. |
-| `[StringLength(40, MinimumLength = 1)]` | A text, or a list of texts | `maxLength` and `minLength` |
-| `[MaxCount(4)]` | A list or a dictionary | `maxItems` or `maxProperties` |
+| `[Range(1, 24)]` | A number or each number in a list | `minimum`, `maximum` |
+| `[StringLength(40, MinimumLength = 1)]` | A string or each string in a list | `minLength`, `maxLength` |
+| `[MaxCount(4)]` | A list or dictionary | `maxItems`, `maxProperties` |
 
-`[Range]` and `[StringLength]` are those of `System.ComponentModel.DataAnnotations`. On a list, they count for each of its values. The other attributes for validation are errors, because the schema would not show them.
+`[Range]` and `[StringLength]` come from `System.ComponentModel.DataAnnotations`. Put a limit on the property or its positional parameter, not both. Other validation attributes are errors. Overrides inherit limits and keywords unless the attribute disables inheritance or the override replaces it.
 
-JSON Schema counts the Unicode characters of a text. The `Length` of a `string` counts an emoji as two.
+Use the two-number constructor of `[Range]`. Both limits are inclusive. Use `double.NegativeInfinity` or `double.PositiveInfinity` to leave one end unrestricted by the attribute. Finite limits must fit the member type. For integer types, a limit passed as a `double` must be a whole number between -9007199254740992 and 9007199254740992.
+
+JSON Schema counts Unicode code points. For example, `"😀"` has length one in the schema but two UTF-16 code units in C#.
+
+`[MaxCount]` requires a positive count. Unlike `[MaxLength]`, it does not cause a trimming warning.
 
 ## Keywords of your own
 
-A program can have more to say about its records, such as the unit of a number. An attribute of your own writes it into the schema with `[JsonRpcSchemaKeyword]`:
+An application can attach metadata such as units to a schema. Mark a constructor parameter or property of your attribute with `[JsonRpcSchemaKeyword]`:
 
 ```csharp
 [AttributeUsage(AttributeTargets.Property)]
@@ -96,14 +106,14 @@ public sealed class UnitAttribute([JsonRpcSchemaKeyword("x-unit")] string unit) 
 }
 ```
 
-A property with a `[Unit("s")]` has `"x-unit": "s"` in the schema.
+On a property, `[Unit("s")]` adds `"x-unit": "s"` to its schema.
 
-- The keyword begins with `x-`, followed by `a-z`, `0-9` and `-`.
-- It is on a parameter of the constructor, or on a property without an initial value. The generator reads the value where the attribute is used, and does not run the constructor.
-- `null` and `false` are left out. The value of an enum is written by its name.
-- `Target` says what the keyword describes: with `JsonRpcSchemaTarget.Text` each text of a list, with `JsonRpcSchemaTarget.Keys` the keys of a dictionary. Otherwise it describes the property or the record.
+- Start the keyword with `x-`. Follow it with 1 to 126 lowercase ASCII letters, digits or hyphens. The generator reserves `x-enum-descriptions` for enum documentation and `x-jsonrpc-schema` to identify its files.
+- The generator reads arguments where you use the attribute. It does not run constructors. Do not initialize a keyword property or set it in the constructor.
+- The generator omits `null`, `false` and properties not set at the point of use. It writes enum values by name.
+- The default target, `JsonRpcSchemaTarget.Value`, describes the record or property. Use `Text` for a string or each string in a list. Use `Keys` for dictionary keys. A key keyword appears on the dictionary, beside `additionalProperties`.
 
-You can also derive from `[JsonRpcSchema]`, to give the record itself a keyword. As for [a contract](contracts.md#attributes-of-your-own), the parameter with the name of the schema must be called `name`, and is passed on unchanged:
+To attach a keyword to the record itself, you can derive from `JsonRpcSchemaAttribute`. Call the schema name parameter `name` and pass it unchanged to the base constructor.
 
 ```csharp
 public sealed class SettingsAttribute(string name) : JsonRpcSchemaAttribute(name)
@@ -115,56 +125,48 @@ public sealed class SettingsAttribute(string name) : JsonRpcSchemaAttribute(name
 
 ## Publish a schema
 
-It is the same command as for a [contract](contract-files.md#publish-a-contract):
+Every build writes the current schema to `obj/…/jsonrpc/<name>.schema.json`. To start checking compatibility, run:
 
 ```sh
 dotnet build -p:UpdateContracts=true
 ```
 
-This writes `contracts/sample.clock.settings.schema.json` into the project. **Commit this file.** From then on, each build compares the record with it. Before that, nothing is compared, and you can change everything.
+This also publishes the project's contracts. For the example above, **commit `contracts/sample.clock.settings.schema.json`**. Each subsequent build compares the generated schema with that file. The build ignores schemas from other generators. It will not overwrite a different file at the same path.
 
-A schema has no version, because the files of your users have none either. JSON that somebody has written must stay valid and keep its meaning, so there are two kinds of changes:
+A schema has no version. A compatible change still needs an explicit update so that you can review its effect on existing files.
 
 | Code | Problem | What to do |
 | :--- | :--- | :--- |
-| `JRPC101` | Existing JSON could be refused, or mean something else. Or the project has no such schema any more. | Undo it, and give a new meaning a new name. When nobody has such JSON yet, delete the file and publish again. |
-| `JRPC102` | The change is compatible, but not published | Look at the changes in the message, then build with `-p:UpdateContracts=true` and commit the file |
-| `JRPC103` | The file is not this schema | Restore it, or delete it and publish again |
+| `JRPC101` | A change could invalidate existing JSON or change its meaning. Removing a published schema also causes this error. | Undo the change or use a new name. If nobody uses the old schema, delete its file before publishing again. |
+| `JRPC102` | A compatible change has not been published. | Review the changes, build with `-p:UpdateContracts=true` and commit the file. |
+| `JRPC103` | The published file is unreadable or is not the expected schema. | Restore it or move it out of the way before publishing. |
 
-An update never writes over a file with a `JRPC101` or a `JRPC103`.
+An update never overwrites a file with `JRPC101` or `JRPC103`. The [contract file settings](contract-files.md#settings) also apply to schemas, including how the build checks for removals across target frameworks.
 
 ### Which changes are compatible
 
 | Change | Result |
 | :--- | :--- |
-| New member with a default value | Compatible |
-| New member that is required | Breaks |
-| Member removed or renamed | Breaks |
-| Member becomes required | Breaks |
-| Member is no longer required | Compatible |
-| Another type, also a larger number (`int` to `long`) | Breaks |
-| Can be null now | Compatible |
-| Cannot be null any more | Breaks |
-| New enum value | Compatible |
-| Enum value removed or renamed | Breaks |
-| Limit wider, or removed | Compatible |
-| Limit narrower, or new | Breaks |
-| Another default value | Compatible, but it changes the programs of all users who have not set the member |
-| Keyword of your own on a member: new, changed or removed | Breaks, because it can say what the value means |
-| Keyword of your own on the record | Compatible |
+| Add a member with a default, or make a required member optional. | Compatible |
+| Add a required member, or make an optional member required. | Breaking |
+| Remove or rename a member. | Breaking |
+| Change a type, even to a wider numeric type. | Breaking |
+| Allow null, add an enum value or relax a limit. | Compatible |
+| Forbid null, remove or rename an enum value, or tighten a limit. | Breaking |
+| Change a default. | Compatible, but affects every file that omits that member. |
+| Add, change or remove an application keyword on a member, its elements or its keys. | Breaking |
+| Add, change or remove an application keyword on a record, including a dictionary value. | Compatible |
 
-Changes of the descriptions, or of the order of the members, need nothing.
-
-The [settings](contract-files.md#settings) of the published contracts count for schemas too. Several target frameworks and removed schemas are also treated in the same way.
+Changing descriptions or reordering members or enum values does not require an update.
 
 ## Errors of the build
 
 | Code | Problem | What to do |
 | :--- | :--- | :--- |
-| `JRPC012` | The class cannot have a schema, for example because it is generic or its schema is too large | See [The record](#the-record) |
-| `JRPC013` | The record, a property or a value of an enum has no description | Add a `<summary>` |
-| `JRPC014` | A type is not allowed in a schema. The message says why. | See [Types](#types) |
-| `JRPC015` | A property has no default value that the schema can show, or it is outside of its limits | See [Default values](#default-values) |
-| `JRPC016` | A limit or a keyword is not valid, or is on a property that cannot have it | See [Limits](#limits) and [Keywords of your own](#keywords-of-your-own) |
+| `JRPC012` | The root type is not supported or the schema is too large. | Check [the record](#the-record) and the [size limit](#types). |
+| `JRPC013` | A record, property or enum member has no description. | Add a `<summary>` or a positional `<param>`. |
+| `JRPC014` | A type, member or constructor cannot be represented. | Check the [allowed types](#types) and the reason in the message. |
+| `JRPC015` | A default is missing, unsupported or outside the limits. | Check [default values](#default-values). |
+| `JRPC016` | A limit or keyword is invalid or does not apply to the member. | Check [limits](#limits) and [keywords](#keywords-of-your-own). |
 
-The codes up to `JRPC008` are those of [contracts](contracts.md#errors-of-the-build), and count for the types, the names and the JSON context of a schema too.
+See [contract diagnostics](contracts.md#errors-of-the-build) for errors in names, attributes, duplicate JSON names and the JSON context.
