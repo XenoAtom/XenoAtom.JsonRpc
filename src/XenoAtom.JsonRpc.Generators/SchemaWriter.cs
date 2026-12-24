@@ -10,10 +10,11 @@ namespace XenoAtom.JsonRpc.Generators;
 /// <remarks>
 /// <para>
 /// Projects commit this document, and <c>SchemaComparer</c> of XenoAtom.JsonRpc.Build compares it with the one of a later build, also of a later version of this library.
-/// So the schema of a type must never change. There, each keyword of a member that begins with <c>x-</c> is a part of its type, so a new one that is written here must be known there first.
+/// So the schema of a type must never change. There, each keyword of a member that begins with <c>x-</c> is a part of its type, unless that class knows it. So a new one that is written here must be known there first.
 /// </para>
 /// <para>
-/// The document has <c>x-enum-descriptions</c>, the comments of the values of an enum, and the keywords of <c>[JsonRpcSchemaKeyword]</c>, which are not in JSON Schema.
+/// The document has <c>x-enum-descriptions</c>, the comments of the values of an enum, <c>x-replaced-by</c>, the member that replaces another one, and the keywords of <c>[JsonRpcSchemaKeyword]</c>, which are not in JSON Schema.
+/// Beside <c>x-replaced-by</c>, it has <c>deprecated</c> of a later draft, which editors know.
 /// </para>
 /// </remarks>
 internal static class SchemaWriter
@@ -23,6 +24,9 @@ internal static class SchemaWriter
 
     /// <summary>The descriptions of the values of an enum.</summary>
     public const string EnumDescriptions = "x-enum-descriptions";
+
+    /// <summary>The JSON name of the member that replaces another one.</summary>
+    public const string ReplacedBy = "x-replaced-by";
 
     /// <summary>
     /// Writes the schema.
@@ -81,6 +85,12 @@ internal static class SchemaWriter
         }
 
         if (node.DefaultJson is { } defaultJson) json.Write("default", defaultJson);
+        if (node.ReplacedBy is { } replacement)
+        {
+            json.Write("deprecated", "true");
+            json.Write(ReplacedBy, Literals.ToJson(replacement));
+        }
+
         foreach (var (key, value) in node.Keywords) json.Write(key, value);
     }
 

@@ -281,6 +281,7 @@ public sealed class SchemaDiagnosticTests
     [DataRow("[{|JRPC016:Unit(\"s\")|}] public int X { get; init; }")]
     [DataRow("[{|JRPC016:Texts(\"s\")|}] public int X { get; init; }")]
     [DataRow("[{|JRPC016:Marker(\"s\")|}] public int X { get; init; }")]
+    [DataRow("[{|JRPC016:Replaced(\"s\")|}] public int X { get; init; }")]
     [DataRow("[First(\"s\"), {|JRPC016:Second(\"s\")|}] public int X { get; init; }")]
     public void LimitsAndKeywordsThatAreNotPossible(string property)
     {
@@ -289,9 +290,110 @@ public sealed class SchemaDiagnosticTests
             public sealed class UnitAttribute([JsonRpcSchemaKeyword("unit")] string unit) : Attribute { public string Unit => unit; }
             public sealed class TextsAttribute([JsonRpcSchemaKeyword("x-enum-descriptions")] string unit) : Attribute { public string Unit => unit; }
             public sealed class MarkerAttribute([JsonRpcSchemaKeyword("x-jsonrpc-schema")] string unit) : Attribute { public string Unit => unit; }
+            public sealed class ReplacedAttribute([JsonRpcSchemaKeyword("x-replaced-by")] string unit) : Attribute { public string Unit => unit; }
             public sealed class FirstAttribute([JsonRpcSchemaKeyword("x-unit")] string unit) : Attribute { public string Unit => unit; }
             public sealed class SecondAttribute([JsonRpcSchemaKeyword("x-unit")] string unit) : Attribute { public string Unit => unit; }
             """);
+    }
+
+    [TestMethod]
+    [DataRow("nameof(X)", "a property cannot replace itself")]
+    [DataRow("\"Missing\"", "the JSON of 'Settings' has no property 'Missing'")]
+    [DataRow("\"other\"", "the JSON of 'Settings' has no property 'other'")] // The name in JSON
+    [DataRow("nameof(Ignored)", "the JSON of 'Settings' has no property 'Ignored'")]
+    [DataRow("nameof(InheritedIgnored)", "the JSON of 'Settings' has no property 'InheritedIgnored'")]
+    [DataRow("nameof(OverriddenIgnored)", "the JSON of 'Settings' has no property 'OverriddenIgnored'")]
+    [DataRow("nameof(Internal)", "the JSON of 'Settings' has no property 'Internal'")]
+    [DataRow("nameof(Static)", "the JSON of 'Settings' has no property 'Static'")]
+    [DataRow("nameof(Method)", "the JSON of 'Settings' has no property 'Method'")]
+    [DataRow("\"\"", "the JSON of 'Settings' has no property ''")]
+    [DataRow("null!", "the JSON of 'Settings' has no property ''")]
+    [DataRow("nameof(Old)", "'Old' is replaced too. Use the name of the newest property")]
+    [DataRow("nameof(InheritedOld)", "'InheritedOld' is replaced too. Use the name of the newest property")]
+    [DataRow("nameof(PositionalOld)", "'PositionalOld' is replaced too. Use the name of the newest property")]
+    public void ReplacementsThatAreNotPossible(string name, string expected)
+    {
+        var message = GeneratorHost.ExpectErrors($$"""
+            public record Base
+            {
+                [JsonIgnore] public int InheritedIgnored { get; init; }
+                /// <summary>The overridden one.</summary>
+                public virtual int OverriddenIgnored { get; init; }
+                /// <summary>The old one of the base.</summary>
+                [ReplacedBy("Other")] public int InheritedOld { get; init; }
+            }
+            /// <summary>The settings.</summary>
+            /// <param name="PositionalOld">The old parameter.</param>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings([ReplacedBy("Other")] int PositionalOld = 0) : Base
+            {
+                /// <summary>The value.</summary>
+                [{|JRPC016:ReplacedBy({{name}})|}] public int X { get; init; }
+                /// <summary>The old one.</summary>
+                [ReplacedBy(nameof(Other))] public int Old { get; init; }
+                /// <summary>The other one.</summary>
+                public int Other { get; init; }
+                [JsonIgnore] public int Ignored { get; init; }
+                [JsonIgnore] public override int OverriddenIgnored { get; init; }
+                internal int Internal { get; init; }
+                public static int Static { get; set; }
+                public void Method() { }
+            }
+            """, SchemaTests.Context()).Single();
+        Assert.StartsWith($"[ReplacedBy] is invalid on 'X': {expected}", message);
+    }
+
+    [TestMethod]
+    public void PropertiesThatReplaceEachOther()
+    {
+        ExpectErrors("""
+            /** <summary>One.</summary> */ [{|JRPC016:ReplacedBy(nameof(Two))|}] public int One { get; init; }
+            /** <summary>Two.</summary> */ [{|JRPC016:ReplacedBy(nameof(One))|}] public int Two { get; init; }
+            """);
+    }
+
+    /// <summary>Also when the nested record has the property from the same base class as the root record, which can have the mark.</summary>
+    [TestMethod]
+    public void PropertyOfANestedRecordCannotBeReplaced()
+    {
+        const string parts = "/** <summary>The parts.</summary> */ public Dictionary<string, Entry> Parts { get; init; } = [];";
+        var message = ExpectErrors(parts, """
+            /// <summary>An entry.</summary>
+            public sealed record Entry
+            {
+                /// <summary>The old one.</summary>
+                [{|JRPC016:ReplacedBy(nameof(New))|}] public int Old { get; init; }
+                /// <summary>The new one.</summary>
+                public int New { get; init; }
+            }
+            """).Single();
+        Assert.AreEqual("[ReplacedBy] is invalid on 'Old': it is only for a property of the root record 'Settings'", message);
+
+        const string types = """
+            public record Base
+            {
+                /// <summary>The old one.</summary>
+                [{|JRPC016:ReplacedBy(nameof(New))|}] public int Old { get; init; }
+                /// <summary>The new one.</summary>
+                public int New { get; init; }
+            }
+            /// <summary>An entry.</summary>
+            public sealed record Entry : Base;
+            """;
+        GeneratorHost.ExpectErrors(Settings(parts, types).Replace("record Settings", "record Settings : Base"), SchemaTests.Attributes, SchemaTests.Context());
+    }
+
+    [TestMethod]
+    public void ReplacementOfAParameterCannotBeSetTwice()
+    {
+        var message = GeneratorHost.ExpectErrors("""
+            /// <summary>The settings.</summary>
+            /// <param name="Old">The old one.</param>
+            /// <param name="New">The new one.</param>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings([property: ReplacedBy("New")] [{|JRPC016:ReplacedBy("New")|}] int Old = 2, int New = 3);
+            """, SchemaTests.Context()).Single();
+        Assert.Contains("set it on either the property or its parameter, not both", message);
     }
 
     [TestMethod]

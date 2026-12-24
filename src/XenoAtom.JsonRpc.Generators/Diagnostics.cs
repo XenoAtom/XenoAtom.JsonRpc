@@ -38,7 +38,7 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor MissingDescription = Error("JRPC013", "Missing description", "'{0}' needs a <summary> for the schema '{1}'. For a positional parameter, use <param> on the record");
     public static readonly DiagnosticDescriptor UnsupportedSchemaType = Error("JRPC014", "Type not allowed in a schema", "The type '{0}' is not allowed in a schema: {1}");
     public static readonly DiagnosticDescriptor InvalidDefault = Error("JRPC015", "Invalid default value", "The default value of '{0}' is invalid: {1}");
-    public static readonly DiagnosticDescriptor InvalidLimit = Error("JRPC016", "Invalid limit or keyword", "[{0}] is invalid on '{1}': {2}");
+    public static readonly DiagnosticDescriptor InvalidLimit = Error("JRPC016", "Invalid limit, keyword or replacement", "[{0}] is invalid on '{1}': {2}");
 
     private static DiagnosticDescriptor Error(string id, string title, string message) => new(id, title, message, "XenoAtom.JsonRpc", DiagnosticSeverity.Error, isEnabledByDefault: true);
 }

@@ -77,6 +77,8 @@ public sealed class IncrementalTests
             /// <summary>The size.</summary>
             [System.ComponentModel.DataAnnotations.Range(1, 9)] public int Size { get; init; } = Default;
             public const int Default = 5;
+            /// <summary>The old size.</summary>
+            [ReplacedBy(nameof(Size))] public int Length { get; init; }
             /// <summary>The names.</summary>
             [MaxCount(4), TextFormat(TextFormat.Address), System.ComponentModel.DataAnnotations.StringLength(9, MinimumLength = 1)] public string[] Names { get; init; } = [];
             /// <summary>The alarms.</summary>
@@ -210,6 +212,7 @@ public sealed class IncrementalTests
     [DataRow("<summary>Low.</summary>", "<summary>Deep.</summary>")]
     [DataRow("Default = 5", "Default = 6")]
     [DataRow("Range(1, 9)", "Range(1, 8)")]
+    [DataRow("nameof(Size)", "nameof(Names)")]
     [DataRow("Risk.Reboots", "Risk.None")]
     [DataRow("\"x-risk\"", "\"x-danger\"")]
     [DataRow("string Time", "string Time = \"\"")]

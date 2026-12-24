@@ -131,7 +131,7 @@ internal sealed class SchemaParser
 
         if (definition.Documentation.Length == 0) ReportDescription(type, type.Name);
         var node = new SchemaNode(TypeShape.Object) { Description = definition.Documentation };
-        ReadAttributes(node, type, GetSchemaAttributes(type));
+        ReadAttributes(node, type, GetSchemaAttributes(type), level);
         var properties = TypeChecker.GetProperties(TypeChecker.GetAllProperties(type));
         foreach (var model in definition.Properties)
         {
@@ -158,10 +158,8 @@ internal sealed class SchemaParser
             return null;
         }
 
-        // In a positional record, [Range(1, 5)] int Size puts the attribute on the parameter.
-        var parameter = syntax is ParameterSyntax positional ? _compilation.GetSemanticModel(positional.SyntaxTree).GetDeclaredSymbol(positional, _cancellationToken) : null;
-        var attributes = GetSchemaAttributes(property);
-        ReadAttributes(node, property, parameter is null ? attributes : attributes.Concat(parameter.GetAttributes()));
+        var parameter = GetParameter(property);
+        ReadAttributes(node, property, GetPropertyAttributes(property, parameter), level);
         if (model.IsRequired)
         {
             if (level == 1) ReportDefault(property, $"it is required, but the root record '{_record.Name}' must accept an empty JSON object");
@@ -177,6 +175,10 @@ internal sealed class SchemaParser
 
         return node;
     }
+
+    /// <summary>Gets the parameter that declares a property of a positional record, or null.</summary>
+    private IParameterSymbol? GetParameter(IPropertySymbol property) =>
+        property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken) is ParameterSyntax parameter ? _compilation.GetSemanticModel(parameter.SyntaxTree).GetDeclaredSymbol(parameter, _cancellationToken) : null;
 
     private SchemaNode? ParseType(ITypeSymbol type, TypeReference reference, IPropertySymbol property, string description, int level)
     {
@@ -364,10 +366,14 @@ internal sealed class SchemaParser
         }
     }
 
+    /// <summary>Gets the attributes of a property. In a positional record, <c>[Range(1, 5)] int Size</c> puts the attribute on the parameter.</summary>
+    private static IEnumerable<AttributeData> GetPropertyAttributes(IPropertySymbol property, IParameterSymbol? parameter) =>
+        parameter is null ? GetSchemaAttributes(property) : GetSchemaAttributes(property).Concat(parameter.GetAttributes());
+
     /// <summary>
     /// Reads the attributes of a property, or of the record itself.
     /// </summary>
-    private void ReadAttributes(SchemaNode node, ISymbol owner, IEnumerable<AttributeData> attributes)
+    private void ReadAttributes(SchemaNode node, ISymbol owner, IEnumerable<AttributeData> attributes, int level)
     {
         // A limit of a list counts for each of its values
         var value = node.Shape == TypeShape.List ? node.Element! : node;
@@ -376,9 +382,10 @@ internal sealed class SchemaParser
         {
             // The compiler reports an attribute without a constructor
             if (attribute.AttributeConstructor is null || attribute.AttributeClass is not { } type) continue;
-            if (Attributes.Is(type, Attributes.Library, "MaxCountAttribute") || Attributes.IsOrDerivesFrom(type, DataAnnotations, "ValidationAttribute"))
+            if (IsReplacedBy(attribute) || Attributes.Is(type, Attributes.Library, "MaxCountAttribute") || Attributes.IsOrDerivesFrom(type, DataAnnotations, "ValidationAttribute"))
             {
-                if (!seen.Add(type.MetadataName)) ReportLimit(attribute, owner, "set the limit on either the property or its parameter, not both");
+                if (!seen.Add(type.MetadataName)) ReportLimit(attribute, owner, "set it on either the property or its parameter, not both");
+                else if (IsReplacedBy(attribute)) ReadReplacedBy(attribute, owner, node, level);
                 else if (Attributes.Is(type, Attributes.Library, "MaxCountAttribute")) ReadMaxCount(attribute, owner, node);
                 else if (Attributes.Is(type, DataAnnotations, "RangeAttribute")) ReadRange(attribute, owner, value);
                 else if (Attributes.Is(type, DataAnnotations, "StringLengthAttribute")) ReadStringLength(attribute, owner, value);
@@ -387,6 +394,22 @@ internal sealed class SchemaParser
 
             ReadKeywords(attribute, owner, node, value);
         }
+    }
+
+    private static bool IsReplacedBy(AttributeData attribute) => Attributes.Is(attribute.AttributeClass, Attributes.Library, "ReplacedByAttribute");
+
+    /// <summary>Finds the property that replaces another one. It must be the newest one, so that a reader needs only one step from each old member to the new one.</summary>
+    private void ReadReplacedBy(AttributeData attribute, ISymbol owner, SchemaNode node, int level)
+    {
+        var argument = attribute.ConstructorArguments.FirstOrDefault();
+        if (argument.Kind == TypedConstantKind.Error) return; // The compiler reports it
+        var name = argument.Value as string;
+        if (level > 1) ReportLimit(attribute, owner, $"it is only for a property of the root record '{_record.Name}'");
+        else if (name == owner.Name) ReportLimit(attribute, owner, "a property cannot replace itself");
+        else if (TypeChecker.GetProperties(TypeChecker.GetAllProperties(_record)).FirstOrDefault(property => property.Name == name) is not { } target)
+            ReportLimit(attribute, owner, $"the JSON of '{_record.Name}' has no property '{name}'. Use the C# name of a public property without [JsonIgnore]");
+        else if (GetPropertyAttributes(target, GetParameter(target)).Any(IsReplacedBy)) ReportLimit(attribute, owner, $"'{name}' is replaced too. Use the name of the newest property");
+        else node.ReplacedBy = Attributes.GetJsonName(target);
     }
 
     private void ReadMaxCount(AttributeData attribute, ISymbol owner, SchemaNode node)
@@ -521,7 +544,7 @@ internal sealed class SchemaParser
             var key = Attributes.GetArgument(keyword, 0) as string;
             if (!IsKeyword(key))
             {
-                ReportLimit(attribute, owner, $"'{key}' is not a valid keyword. Use 'x-' followed by 1 to 126 lowercase letters, digits or hyphens. '{SchemaWriter.EnumDescriptions}' and '{SchemaWriter.Marker}' are reserved");
+                ReportLimit(attribute, owner, $"'{key}' is not a valid keyword. Use 'x-' followed by 1 to 126 lowercase letters, digits or hyphens. '{SchemaWriter.EnumDescriptions}', '{SchemaWriter.Marker}' and '{SchemaWriter.ReplacedBy}' are reserved");
                 return;
             }
 
@@ -543,5 +566,5 @@ internal sealed class SchemaParser
     }
 
     private static bool IsKeyword(string? key) =>
-        key is { Length: > 2 and <= 128 } && key.StartsWith("x-", StringComparison.Ordinal) && key is not (SchemaWriter.EnumDescriptions or SchemaWriter.Marker) && key.Skip(2).All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
+        key is { Length: > 2 and <= 128 } && key.StartsWith("x-", StringComparison.Ordinal) && key is not (SchemaWriter.EnumDescriptions or SchemaWriter.Marker or SchemaWriter.ReplacedBy) && key.Skip(2).All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
 }

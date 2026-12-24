@@ -42,6 +42,9 @@ internal sealed class SchemaNode(TypeShape shape)
     /// <summary>The default value in JSON, or null for a required member and for what is no member.</summary>
     public string? DefaultJson { get; set; }
 
+    /// <summary>The JSON name of the member that replaces this one, or null when none does.</summary>
+    public string? ReplacedBy { get; set; }
+
     /// <summary>The keywords of <c>[JsonRpcSchemaKeyword]</c>, each with its value in JSON.</summary>
     public List<(string Key, string Json)> Keywords { get; } = [];
 }

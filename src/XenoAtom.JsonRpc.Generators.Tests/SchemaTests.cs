@@ -326,6 +326,47 @@ public sealed class SchemaTests
         Assert.AreEqual("""["id"]""", JsonSerializer.Serialize(part.GetProperty("required")));
     }
 
+    /// <summary>A mark names a property in C#, and the schema has its name in JSON. Either property can be inherited or positional, and several can name the same one.</summary>
+    [TestMethod]
+    public void ReplacedMembers()
+    {
+        using var schema = JsonDocument.Parse(Describe(Attributes, Usings + """
+            public abstract record Base
+            {
+                /// <summary>An inherited old one.</summary>
+                [ReplacedBy(nameof(Settings.Newest)), StringLength(9), TextFormat(TextFormat.Address)] public string? Old { get; init; }
+                /// <summary>An old one that is overridden.</summary>
+                [ReplacedBy("Next")] public virtual int Virtual { get; init; }
+                /// <summary>An inherited new one.</summary>
+                public int Next { get; init; }
+            }
+            /// <summary>The settings.</summary>
+            /// <param name="Older">A positional old one.</param>
+            /// <param name="Newest">A positional new one.</param>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings([ReplacedBy(nameof(Settings.Newest))] int Older = 3, [property: JsonPropertyName("the \"newest\"")] string? Newest = null) : Base
+            {
+                /// <summary>An old list.</summary>
+                [MaxCount(2), ReplacedBy(nameof(Parts))] public string[] List { get; init; } = [];
+                /// <summary>The parts.</summary>
+                public Dictionary<string, Part> Parts { get; init; } = [];
+                /// <summary>An old one that is overridden.</summary>
+                public override int Virtual { get; init; }
+            }
+            /// <summary>A part.</summary>
+            public sealed record Part;
+            """, Context()));
+        var properties = schema.RootElement.GetProperty("properties");
+        Assert.AreEqual("""{"description":"An inherited old one.","type":["string","null"],"maxLength":9,"default":null,"deprecated":true,"x-replaced-by":"the \"newest\"","x-format":"Address"}""", JsonSerializer.Serialize(properties.GetProperty("old"), s_readable));
+        Assert.AreEqual("""{"description":"An old list.","type":"array","maxItems":2,"items":{"type":"string"},"default":[],"deprecated":true,"x-replaced-by":"parts"}""", JsonSerializer.Serialize(properties.GetProperty("list"), s_readable));
+        var replaced = properties.EnumerateObject().Where(static member => member.Value.TryGetProperty("deprecated", out _)).ToDictionary(static member => member.Name, static member => member.Value.GetProperty("x-replaced-by").GetString());
+        CollectionAssert.AreEquivalent(new Dictionary<string, string?> { ["old"] = "the \"newest\"", ["virtual"] = "next", ["older"] = "the \"newest\"", ["list"] = "parts" }, replaced);
+
+        // The mark only informs: the old members stay valid
+        CollectionAssert.AreEqual(Array.Empty<string>(), new SchemaValidator(OpenRpcTests.ReadResource("json-schema-draft-07.json")).Validate(schema.RootElement));
+        Assert.IsEmpty(new SchemaValidator(schema.RootElement).Validate(JsonElement.Parse("""{"old":"a","older":1,"list":["b"]}""")));
+    }
+
     /// <summary>A base class of the project, a class without <c>record</c>, a partial one, and a schema without a member.</summary>
     [TestMethod]
     public void OtherClasses()

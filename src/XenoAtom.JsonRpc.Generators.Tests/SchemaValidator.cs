@@ -14,7 +14,7 @@ namespace XenoAtom.JsonRpc.Generators.Tests;
 /// <param name="others">The documents that it refers to by their address.</param>
 internal sealed class SchemaValidator(JsonElement root, IReadOnlyDictionary<string, JsonElement>? others = null)
 {
-    private static readonly HashSet<string> s_annotations = ["$id", "$schema", "$comment", "title", "description", "default", "examples", "definitions", "readOnly", "contentEncoding"];
+    private static readonly HashSet<string> s_annotations = ["$id", "$schema", "$comment", "title", "description", "default", "examples", "definitions", "readOnly", "contentEncoding", "deprecated"];
 
     /// <summary>
     /// Validates a value.
