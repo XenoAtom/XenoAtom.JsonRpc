@@ -55,16 +55,16 @@ internal sealed class SchemaParser
         var attributes = Attributes.FindAt(context.Node, record, "JsonRpcSchemaAttribute");
         if (attributes.Length == 0) return null;
         var parser = new SchemaParser(record, attributes[0], context.SemanticModel.Compilation, cancellationToken);
-        if (attributes.Length > 1) parser.ReportRecord("it has more than one attribute that gives it a schema");
+        if (attributes.Length > 1) parser.ReportRecord("it has more than one schema attribute");
         return parser.Parse();
     }
 
     private SchemaResult Parse()
     {
         if (_diagnostics.Count == 0 && !Names.IsWireName(_name)) _diagnostics.Report(Diagnostics.InvalidName, Attributes.GetLocation(_attribute), _name, "schema");
-        if (_record.IsGenericType)
+        if (_record.IsGenericType || !TypeChecker.IsVisible(_record))
         {
-            ReportRecord("it cannot be generic, or be inside of a generic type");
+            ReportRecord(_record.IsGenericType ? "it cannot be generic or nested in a generic type" : "it and its enclosing types must be public or internal");
             return new SchemaResult(null, _diagnostics.ToArray());
         }
 
@@ -77,7 +77,7 @@ internal sealed class SchemaParser
         var size = Encoding.UTF8.GetByteCount(json);
         if (size > MaxBytes)
         {
-            ReportRecord($"its schema has {Literals.ToText(size)} bytes, and {Literals.ToText(MaxBytes)} are possible. Split it into several records");
+            ReportRecord($"its schema has {Literals.ToText(size)} bytes. The limit is {Literals.ToText(MaxBytes)} bytes. Split it into several records");
             return new SchemaResult(null, _diagnostics.ToArray());
         }
 
@@ -100,8 +100,6 @@ internal sealed class SchemaParser
         return name.EndsWith(suffix, StringComparison.Ordinal) ? name.Substring(0, name.Length - suffix.Length) : name;
     }
 
-    private bool IsInProject(ITypeSymbol type) => SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, _compilation.Assembly);
-
     /// <summary>
     /// Reads the record, or one that is a value of a dictionary.
     /// </summary>
@@ -114,29 +112,26 @@ internal sealed class SchemaParser
         if (_types.Find(type) is not { } definition) return null;
         if (definition.Discriminator is not null)
         {
-            ReportType(owner, type, "derived types are not possible");
+            ReportType(owner, type, "polymorphic records with derived types are not supported");
             return null;
         }
 
         for (INamedTypeSymbol? current = type; current is { SpecialType: not (SpecialType.System_Object or SpecialType.System_ValueType) }; current = current.BaseType)
         {
-            if (!IsInProject(current))
-            {
-                ReportType(owner, current, "it must be in this project, because its comments and initial values are only in the source");
-                return null;
-            }
-
             foreach (var constructor in current.InstanceConstructors)
             {
                 // A primary constructor has the syntax of its type
-                if (constructor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken) is ConstructorDeclarationSyntax)
-                    ReportType(constructor, current, "it cannot have a constructor with a body, because the generator does not run it and would not see what it sets");
+                var syntax = constructor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken);
+                if (syntax is ConstructorDeclarationSyntax)
+                    ReportType(constructor, current, "the generator cannot determine which values a constructor body sets");
+                if (syntax is TypeDeclarationSyntax declaration && declaration.BaseList?.Types.FirstOrDefault() is PrimaryConstructorBaseTypeSyntax { ArgumentList.Arguments.Count: > 0 } call)
+                    _diagnostics.Report(Diagnostics.UnsupportedSchemaType, call.GetLocation(), current.Name, "arguments to a base constructor can change the initial values of inherited properties");
             }
         }
 
         if (definition.Documentation.Length == 0) ReportDescription(type, type.Name);
         var node = new SchemaNode(TypeShape.Object) { Description = definition.Documentation };
-        ReadAttributes(node, type, type.GetAttributes());
+        ReadAttributes(node, type, GetSchemaAttributes(type));
         var properties = TypeChecker.GetProperties(TypeChecker.GetAllProperties(type));
         foreach (var model in definition.Properties)
         {
@@ -152,21 +147,26 @@ internal sealed class SchemaParser
 
     private SchemaNode? ParseProperty(IPropertySymbol property, PropertyModel model, int level)
     {
-        // The errors of its type can be in another project
-        _diagnostics.Fallback = property.Locations.FirstOrDefault(static location => location.IsInSource);
         if (model.Documentation.Length == 0) ReportDescription(property, property.Name);
         if (ParseType(property.Type, model.Type, property, model.Documentation, level) is not { } node) return null;
 
-        // [Range(1, 5)] int Size of a positional record is an attribute of the parameter
-        var parameter = property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken) is ParameterSyntax
-            ? property.ContainingType.InstanceConstructors.SelectMany(static constructor => constructor.Parameters).FirstOrDefault(parameter => parameter.Name == property.Name && parameter.Locations.Any(location => property.Locations.Contains(location)))
-            : null;
-        ReadAttributes(node, property, parameter is null ? property.GetAttributes() : [.. property.GetAttributes(), .. parameter.GetAttributes()]);
+        var syntax = property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken);
+        if (syntax is PropertyDeclarationSyntax declaration && (declaration.ExpressionBody is not null ||
+            declaration.AccessorList?.Accessors.Any(static accessor => accessor.Body is not null || accessor.ExpressionBody is not null) == true))
+        {
+            ReportType(property, property.Type, "use an auto-property because the generator cannot evaluate a getter or setter");
+            return null;
+        }
+
+        // In a positional record, [Range(1, 5)] int Size puts the attribute on the parameter.
+        var parameter = syntax is ParameterSyntax positional ? _compilation.GetSemanticModel(positional.SyntaxTree).GetDeclaredSymbol(positional, _cancellationToken) : null;
+        var attributes = GetSchemaAttributes(property);
+        ReadAttributes(node, property, parameter is null ? attributes : attributes.Concat(parameter.GetAttributes()));
         if (model.IsRequired)
         {
-            if (level == 1) ReportDefault(property, $"it is required, but '{_record.Name}' must have a value when nothing is set");
+            if (level == 1) ReportDefault(property, $"it is required, but the root record '{_record.Name}' must accept an empty JSON object");
         }
-        else if (GetDefault(property, parameter is null ? null : model.DefaultJson, node, out var problem) is { } json)
+        else if (GetDefault(property.Type, parameter, (syntax as PropertyDeclarationSyntax)?.Initializer?.Value, node, out var problem) is { } json)
         {
             node.DefaultJson = json;
         }
@@ -189,13 +189,13 @@ internal sealed class SchemaParser
                 return ParseEnum(type, reference, property, description);
 
             case TypeShape.List or TypeShape.Dictionary:
-                if (reference.CanBeNull) return Fail("a list or a dictionary cannot be null, use [] when it is empty");
+                if (reference.CanBeNull) return Fail("lists and dictionaries cannot be null. Use [] for an empty collection");
                 var isList = reference.Shape == TypeShape.List;
                 var last = isList ? level + 1 : level + 2; // The dictionary and its records
-                if (last > MaxLevels) return Fail($"it reaches the level {Literals.ToText(last)}, and only {Literals.ToText(MaxLevels)} objects, dictionaries and lists can be inside of each other");
+                if (last > MaxLevels) return Fail($"it reaches level {Literals.ToText(last)}. The limit is {Literals.ToText(MaxLevels)} levels, counting the root record, dictionaries, records and lists");
                 var element = reference.Element!;
                 if (isList ? element.Shape is not (<= TypeShape.String or TypeShape.Enum) : element.Shape != TypeShape.Object)
-                    return Fail(isList ? "the values of a list must be bool, numbers, texts or values of an enum. For records, use a Dictionary<string, T> with a key that keeps its meaning" : "the values of a dictionary must be records");
+                    return Fail(isList ? "list elements must be booleans, numbers, strings or enum values. For records, use Dictionary<string, T>" : "the values of a dictionary must be records");
                 if (element.CanBeNull) return Fail("the values of a list or a dictionary cannot be null");
 
                 var elementType = type is IArrayTypeSymbol array ? array.ElementType : ((INamedTypeSymbol)type).TypeArguments.Last();
@@ -203,7 +203,7 @@ internal sealed class SchemaParser
                 return value is null ? null : new SchemaNode(reference.Shape) { Description = description, Element = value };
 
             case TypeShape.Object:
-                return Fail("a record inside of another one is only possible as a value of a Dictionary<string, T>");
+                return Fail("a nested record must be a value in a Dictionary<string, T>");
 
             default:
                 return Fail("use bool, a number, string or an enum");
@@ -222,13 +222,7 @@ internal sealed class SchemaParser
         if (_types.Find(symbol) is not { } definition) return null;
         if (definition.IsFlags)
         {
-            ReportType(property, symbol, "an enum with [Flags] is not possible, use a list of an enum without it");
-            return null;
-        }
-
-        if (!IsInProject(symbol))
-        {
-            ReportType(property, symbol, "it must be in this project, because its comments are only in the source");
+            ReportType(property, symbol, "[Flags] is not supported. Use a list of enum values instead");
             return null;
         }
 
@@ -246,24 +240,20 @@ internal sealed class SchemaParser
     /// <summary>
     /// Gets the default value of a member in JSON.
     /// </summary>
-    /// <param name="property">The property.</param>
-    /// <param name="parameterJson">The default value of its parameter in a positional record, or null.</param>
+    /// <param name="propertyType">The type of the property.</param>
+    /// <param name="parameter">The parameter of a positional record, or null.</param>
+    /// <param name="expression">The initial value of an auto-property, or null.</param>
     /// <param name="node">Its schema, with its limits.</param>
     /// <param name="problem">Why there is none, when the result is null.</param>
-    private string? GetDefault(IPropertySymbol property, string? parameterJson, SchemaNode node, out string problem)
+    private string? GetDefault(ITypeSymbol propertyType, IParameterSymbol? parameter, ExpressionSyntax? expression, SchemaNode node, out string problem)
     {
         const string noConstant = "its initial value must be a constant, null where the type allows it, or [] for an empty list or dictionary";
         problem = "";
-        var type = GetValueType(property.Type);
-        object? value;
-        if (parameterJson is not null)
+        var type = GetValueType(propertyType);
+        object? value = parameter is { HasExplicitDefaultValue: true } ? parameter.ExplicitDefaultValue : null;
+        if (expression is not null)
         {
-            // Of the compiler: a constant in any case
-            value = property.ContainingType.InstanceConstructors.SelectMany(static constructor => constructor.Parameters).First(parameter => parameter.Name == property.Name && parameter.HasExplicitDefaultValue).ExplicitDefaultValue;
-            if (value is null && parameterJson != "null") return CheckLimits(property, node, parameterJson, null, out problem);
-        }
-        else if (GetInitialValue(property) is { } expression)
-        {
+            while (expression is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression) expression = suppression.Operand;
             if (expression is CollectionExpressionSyntax { Elements.Count: 0 } && node.Element is not null) return node.Shape == TypeShape.List ? "[]" : "{}";
             var constant = _compilation.GetSemanticModel(expression.SyntaxTree).GetConstantValue(expression, _cancellationToken);
             if (!constant.HasValue)
@@ -274,24 +264,19 @@ internal sealed class SchemaParser
 
             value = constant.Value;
         }
-        else
-        {
-            // Without an initial value: null, 0 or false
-            if (!node.CanBeNull && type.IsReferenceType)
-            {
-                problem = node.Element is null ? "without an initial value it is null, which its type does not allow" : "without an initial value it is null, use [] for an empty one";
-                return null;
-            }
-
-            value = node.CanBeNull ? null : 0;
-            if (value is not null && node.Shape == TypeShape.Boolean) value = false;
-        }
 
         if (value is null)
         {
             if (node.CanBeNull) return "null";
-            problem = "it is null, which its type does not allow";
-            return null;
+            if (type.IsReferenceType)
+            {
+                problem = node.Element is null ? "its type does not allow null. Give it a non-null initial value" : "a collection cannot be null. Use [] for an empty collection";
+                return null;
+            }
+
+            // The compiler also gives null for a parameter with the default value of a struct.
+            if (node.Shape == TypeShape.List) return "[]"; // default(ReadOnlyMemory<T>)
+            value = node.Shape == TypeShape.Boolean ? false : 0;
         }
 
         string? json;
@@ -303,10 +288,10 @@ internal sealed class SchemaParser
         else
         {
             json = Literals.ToJson(value, node.Shape);
-            if (json is null) problem = node.Element is null ? "JSON has no text for it" : noConstant;
+            if (json is null) problem = node.Element is null ? "JSON cannot represent this value" : noConstant;
         }
 
-        return json is null ? null : CheckLimits(property, node, json, value as string, out problem);
+        return json is null ? null : CheckLimits(node, json, value as string, out problem);
     }
 
     /// <summary>Gets the JSON name of a value of an enum, also when the constant has another type, such as 0.</summary>
@@ -318,35 +303,30 @@ internal sealed class SchemaParser
         return field is null ? null : Literals.ToJson(Attributes.GetEnumJsonName(field));
     }
 
-    private ExpressionSyntax? GetInitialValue(IPropertySymbol property)
-    {
-        foreach (var reference in property.DeclaringSyntaxReferences)
-        {
-            if (reference.GetSyntax(_cancellationToken) is not PropertyDeclarationSyntax { Initializer.Value: var value }) continue;
-            while (value is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression) value = suppression.Operand;
-            return value;
-        }
-
-        return null;
-    }
-
-    private static string? CheckLimits(IPropertySymbol property, SchemaNode node, string json, string? text, out string problem)
+    private static string? CheckLimits(SchemaNode node, string json, string? text, out string problem)
     {
         problem = "";
         if (node.Minimum is { } minimum && Compare(json, minimum, node.Shape) < 0) problem = $"{json} is below the minimum {minimum}";
         else if (node.Maximum is { } maximum && Compare(json, maximum, node.Shape) > 0) problem = $"{json} is above the maximum {maximum}";
-        else if (text is not null && node.MinLength is { } minLength && GetLength(text) < minLength) problem = $"the text is shorter than {Literals.ToText(minLength)}";
-        else if (text is not null && node.MaxLength is { } maxLength && GetLength(text) > maxLength) problem = $"the text is longer than {Literals.ToText(maxLength)}";
+        else if (text is not null)
+        {
+            var length = GetLength(text);
+            if (length < 0) problem = "the string contains an unpaired UTF-16 surrogate";
+            else if (node.MinLength is { } minLength && length < minLength) problem = $"the string is shorter than {Literals.ToText(minLength)} characters";
+            else if (node.MaxLength is { } maxLength && length > maxLength) problem = $"the string is longer than {Literals.ToText(maxLength)} characters";
+        }
+
         return problem.Length == 0 ? json : null;
     }
 
-    /// <summary>Gets the number of Unicode characters, as JSON Schema counts them. A character outside of the first 65,536 is one, and not two as in C#.</summary>
+    /// <summary>Counts Unicode code points as JSON Schema does. Returns -1 for an unpaired surrogate.</summary>
     private static int GetLength(string text)
     {
         var length = text.Length;
-        for (var i = 1; i < text.Length; i++)
+        for (var i = 0; i < text.Length; i++)
         {
-            if (!char.IsSurrogatePair(text[i - 1], text[i])) continue;
+            if (!char.IsSurrogate(text[i])) continue;
+            if (!char.IsSurrogatePair(text, i)) return -1;
             length--;
             i++;
         }
@@ -357,6 +337,33 @@ internal sealed class SchemaParser
     // ------------------------------------------------------------------------------------------------------------------
     // Limits and keywords
 
+    // Roslyn returns only directly declared attributes. Follow the inheritance rules for limits and keywords.
+    private static IEnumerable<AttributeData> GetSchemaAttributes(ISymbol owner)
+    {
+        var declared = owner.GetAttributes();
+        foreach (var attribute in declared) yield return attribute;
+
+        ISymbol? parent = owner switch
+        {
+            IPropertySymbol property => property.OverriddenProperty,
+            INamedTypeSymbol { BaseType.SpecialType: SpecialType.None } type => type.BaseType,
+            _ => null,
+        };
+        if (parent is null) yield break;
+
+        foreach (var attribute in GetSchemaAttributes(parent))
+        {
+            AttributeData? usage = null;
+            for (var type = attribute.AttributeClass; type is not null && usage is null; type = type.BaseType)
+                usage = type.GetAttributes().FirstOrDefault(static item => Attributes.Is(item.AttributeClass, "System", "AttributeUsageAttribute"));
+
+            if (Attributes.GetProperty(usage, "Inherited") is false) continue;
+            if (Attributes.GetProperty(usage, "AllowMultiple") is not true &&
+                declared.Any(item => SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute.AttributeClass))) continue;
+            yield return attribute;
+        }
+    }
+
     /// <summary>
     /// Reads the attributes of a property, or of the record itself.
     /// </summary>
@@ -364,15 +371,20 @@ internal sealed class SchemaParser
     {
         // A limit of a list counts for each of its values
         var value = node.Shape == TypeShape.List ? node.Element! : node;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var attribute in attributes)
         {
             // The compiler reports an attribute without a constructor
-            if (attribute.AttributeConstructor is null) continue;
-            var type = attribute.AttributeClass;
-            if (Attributes.Is(type, Attributes.Library, "MaxCountAttribute")) ReadMaxCount(attribute, owner, node);
-            else if (Attributes.Is(type, DataAnnotations, "RangeAttribute")) ReadRange(attribute, owner, value);
-            else if (Attributes.Is(type, DataAnnotations, "StringLengthAttribute")) ReadStringLength(attribute, owner, value);
-            else if (Attributes.IsOrDerivesFrom(type, DataAnnotations, "ValidationAttribute")) ReportLimit(attribute, owner, "of the attributes for validation, only [Range], [StringLength] and [MaxCount] have a place in the schema");
+            if (attribute.AttributeConstructor is null || attribute.AttributeClass is not { } type) continue;
+            if (Attributes.Is(type, Attributes.Library, "MaxCountAttribute") || Attributes.IsOrDerivesFrom(type, DataAnnotations, "ValidationAttribute"))
+            {
+                if (!seen.Add(type.MetadataName)) ReportLimit(attribute, owner, "set the limit on either the property or its parameter, not both");
+                else if (Attributes.Is(type, Attributes.Library, "MaxCountAttribute")) ReadMaxCount(attribute, owner, node);
+                else if (Attributes.Is(type, DataAnnotations, "RangeAttribute")) ReadRange(attribute, owner, value);
+                else if (Attributes.Is(type, DataAnnotations, "StringLengthAttribute")) ReadStringLength(attribute, owner, value);
+                else ReportLimit(attribute, owner, "only [Range], [StringLength] and [MaxCount] are supported");
+            }
+
             ReadKeywords(attribute, owner, node, value);
         }
     }
@@ -381,7 +393,7 @@ internal sealed class SchemaParser
     {
         if (Attributes.GetArgument(attribute, 0) is not int count) return;
         if (node.Element is null) ReportLimit(attribute, owner, "it is only for a list or a dictionary");
-        else if (count < 1) ReportLimit(attribute, owner, "the number must be 1 or higher");
+        else if (count < 1) ReportLimit(attribute, owner, "the count must be at least 1");
         else node.MaxCount = count;
     }
 
@@ -389,8 +401,8 @@ internal sealed class SchemaParser
     {
         if (Attributes.GetArgument(attribute, 0) is not int maximum) return;
         var minimum = Attributes.GetProperty(attribute, "MinimumLength") as int? ?? 0;
-        if (node.Shape != TypeShape.String) ReportLimit(attribute, owner, "it is only for a text or a list of texts");
-        else if (minimum < 0 || maximum < minimum) ReportLimit(attribute, owner, "the lengths must be 0 or higher, and the minimum cannot be above the maximum");
+        if (node.Shape != TypeShape.String) ReportLimit(attribute, owner, "it applies only to a string or a list of strings");
+        else if (minimum < 0 || maximum < minimum) ReportLimit(attribute, owner, "lengths must be nonnegative and the minimum must not exceed the maximum");
         else
         {
             node.MaxLength = maximum;
@@ -415,14 +427,14 @@ internal sealed class SchemaParser
 
         if (Attributes.GetProperty(attribute, "MinimumIsExclusive") is true || Attributes.GetProperty(attribute, "MaximumIsExclusive") is true)
         {
-            ReportLimit(attribute, owner, "the limits are always possible values");
+            ReportLimit(attribute, owner, "only inclusive limits are supported");
             return;
         }
 
         if (Attributes.GetArgument(attribute, 0) is not { } first || Attributes.GetArgument(attribute, 1) is not { } second) return;
         if (!TryGetLimit(first, node.Shape, double.NegativeInfinity, out var minimum) || !TryGetLimit(second, node.Shape, double.PositiveInfinity, out var maximum))
         {
-            ReportLimit(attribute, owner, "the type of the property cannot have both limits. Use an infinite double when there is no limit");
+            ReportLimit(attribute, owner, "one of the limits cannot be represented by the value type. Use double.NegativeInfinity or double.PositiveInfinity for an open end");
             return;
         }
 
@@ -460,8 +472,20 @@ internal sealed class SchemaParser
             }
         }
 
+        // The decimal conversion of a double can lose significant digits. Use its round-trip text.
+        if (shape == TypeShape.Decimal && value is double limit)
+        {
+            if (!decimal.TryParse(Literals.ToText(limit), NumberStyles.Float, CultureInfo.InvariantCulture, out var amount)) return false;
+            if ((double)amount != limit) return false;
+            value = amount;
+        }
+
         json = Literals.ToJson(value, shape);
-        return json is not null;
+        if (json is null || shape != TypeShape.Single) return json is not null;
+
+        // A float in [Range] was promoted to double. Otherwise require its JSON to preserve the bound.
+        var bound = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+        return (float)bound == bound || double.TryParse(json, NumberStyles.Float, CultureInfo.InvariantCulture, out var written) && written == bound;
     }
 
     /// <summary>Compares two numbers in JSON that the type can have.</summary>
@@ -487,8 +511,8 @@ internal sealed class SchemaParser
 
         foreach (var (key, target, json) in keywords)
         {
-            if (target.Keywords.Any(item => item.Key == key)) ReportLimit(attribute, owner, $"another attribute has the keyword '{key}' too");
-            else if (json is not ("null" or "false")) target.Keywords.Add((key, json));
+            if (target.Keywords.Any(item => item.Key == key)) ReportLimit(attribute, owner, $"another attribute already specifies '{key}'");
+            else target.Keywords.Add((key, json));
         }
 
         void Read(ISymbol member, TypedConstant constant)
@@ -497,23 +521,27 @@ internal sealed class SchemaParser
             var key = Attributes.GetArgument(keyword, 0) as string;
             if (!IsKeyword(key))
             {
-                ReportLimit(attribute, owner, $"'{key}' cannot be a keyword: it begins with 'x-', then has the characters a-z, 0-9 and '-', and is not '{SchemaWriter.EnumDescriptions}'");
+                ReportLimit(attribute, owner, $"'{key}' is not a valid keyword. Use 'x-' followed by 1 to 126 lowercase letters, digits or hyphens. '{SchemaWriter.EnumDescriptions}' and '{SchemaWriter.Marker}' are reserved");
                 return;
             }
 
             // The values of JsonRpcSchemaTarget
             var target = Attributes.GetProperty(keyword, "Target") as int? ?? 0;
-            if (target == 1 && value.Shape != TypeShape.String) ReportLimit(attribute, owner, "it is only for a text or a list of texts");
+            if (target is < 0 or > 2) ReportLimit(attribute, owner, "Target must be Value, Text or Keys");
+            else if (target == 1 && value.Shape != TypeShape.String) ReportLimit(attribute, owner, "it applies only to a string or a list of strings");
             else if (target == 2 && node.Shape != TypeShape.Dictionary) ReportLimit(attribute, owner, "it is only for a dictionary");
+            else if (Literals.HasUnnamedEnum(constant)) ReportLimit(attribute, owner, $"'{key}' needs a named enum value");
             else
             {
-                // A property can set the value of a constructor parameter again, and is set after it
-                keywords.RemoveAll(item => item.Key == key);
-                keywords.Add((key!, target == 1 ? value : node, Literals.ToJson(constant)));
+                // A named argument can override a constructor argument, but only on the same node.
+                var destination = target == 1 ? value : node;
+                keywords.RemoveAll(item => item.Key == key && item.Node == destination);
+                if (!constant.IsNull && Attributes.GetValue(constant) is not false)
+                    keywords.Add((key!, destination, Literals.ToJson(constant)));
             }
         }
     }
 
     private static bool IsKeyword(string? key) =>
-        key is { Length: > 2 and <= 128 } && key.StartsWith("x-", StringComparison.Ordinal) && key != SchemaWriter.EnumDescriptions && key.Skip(2).All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
+        key is { Length: > 2 and <= 128 } && key.StartsWith("x-", StringComparison.Ordinal) && key is not (SchemaWriter.EnumDescriptions or SchemaWriter.Marker) && key.Skip(2).All(static c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
 }

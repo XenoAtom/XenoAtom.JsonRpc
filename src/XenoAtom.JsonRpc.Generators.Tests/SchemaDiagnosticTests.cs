@@ -55,6 +55,22 @@ public sealed class SchemaDiagnosticTests
     }
 
     [TestMethod]
+    public void DuplicateNamesPointToThePartsWithTheAttribute()
+    {
+        GeneratorHost.ExpectErrors("""
+            public static partial class Outer { public sealed partial record Settings; }
+            """, """
+            public static partial class Outer
+            {
+                /** <summary>One.</summary> */ [JsonRpcSchema("same", Json = typeof(SettingsJson))]
+                public sealed partial record {|JRPC002:Settings|};
+            }
+            /** <summary>Two.</summary> */ [JsonRpcSchema("SAME", Json = typeof(SettingsJson))]
+            public sealed record {|JRPC002:Other|};
+            """, SchemaTests.Context("Outer.Settings").Replace("[JsonSerializable", "[JsonSerializable(typeof(Other)), JsonSerializable"));
+    }
+
+    [TestMethod]
     public void ClassesThatCannotHaveASchema()
     {
         Assert.Contains("generic", GeneratorHost.ExpectErrors("/** <summary>A.</summary> */ [JsonRpcSchema(\"test\")] public sealed record {|JRPC012:Settings|}<T>;").Single());
@@ -169,6 +185,16 @@ public sealed class SchemaDiagnosticTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ExternalTypesAreRejectedBeforeCheckingTheirMembers(bool isSource)
+    {
+        const string library = "public sealed record Entry { public object? Unsupported { get; init; } }";
+        var reference = isSource ? GeneratorHost.Compile(library).WithAssemblyName("Library").ToMetadataReference() : GeneratorHost.CompileLibrary(library);
+        GeneratorHost.ExpectErrors([reference], Settings("/** <summary>Entries.</summary> */ public Dictionary<string, Entry> {|JRPC014:Entries|} { get; init; } = [];"), SchemaTests.Attributes, SchemaTests.Context());
+    }
+
+    [TestMethod]
     public void TooManyLevels()
     {
         Assert.Contains("level 7", GeneratorHost.ExpectErrors(SchemaTests.Levels("public Dictionary<string, Seven> {|JRPC014:Values|} { get; init; } = [];") + "/** <summary>7.</summary> */ public sealed record Seven { /** <summary>8.</summary> */ public int Eight { get; init; } }", SchemaTests.Context()).Single());
@@ -191,6 +217,7 @@ public sealed class SchemaDiagnosticTests
     [DataRow("public string {|JRPC015:X|} { get; init; } = null!;")]
     [DataRow("public string {|JRPC015:X|} { get; init; } = default!;")]
     [DataRow("public string {|JRPC015:X|} { get; init; } = string.Empty;")]
+    [DataRow("public string {|JRPC015:X|} { get; init; } = \"\\ud800\";")]
     [DataRow("public string {|JRPC015:X|} { get; init; } = Environment.NewLine;")]
     [DataRow("public string[] {|JRPC015:X|} { get; init; }")]
     [DataRow("public string[] {|JRPC015:X|} { get; init; } = null!;")]
@@ -234,6 +261,9 @@ public sealed class SchemaDiagnosticTests
     [DataRow("[{|JRPC016:Range(0, 0.5)|}] public int X { get; init; }")]
     [DataRow("[{|JRPC016:Range(0, 1e19)|}] public long X { get; init; }")]
     [DataRow("[{|JRPC016:Range(0, 1e300)|}] public float X { get; init; }")]
+    [DataRow("[{|JRPC016:Range(0, 16777217)|}] public float X { get; init; }")]
+    [DataRow("[{|JRPC016:Range(1e-60, 1)|}] public float X { get; init; }")]
+    [DataRow("[{|JRPC016:Range(1e-60, 1)|}] public decimal X { get; init; }")]
     [DataRow("[{|JRPC016:Range(0, 1e300)|}] public decimal X { get; init; }")]
     [DataRow("[{|JRPC016:Range(double.NaN, 1)|}] public double X { get; init; }")]
     [DataRow("[{|JRPC016:Range(double.PositiveInfinity, 1)|}] public double X { get; init; }")]
@@ -250,6 +280,7 @@ public sealed class SchemaDiagnosticTests
     [DataRow("[{|JRPC016:KeyFormat(TextFormat.Address)|}] public string[] X { get; init; } = [];")]
     [DataRow("[{|JRPC016:Unit(\"s\")|}] public int X { get; init; }")]
     [DataRow("[{|JRPC016:Texts(\"s\")|}] public int X { get; init; }")]
+    [DataRow("[{|JRPC016:Marker(\"s\")|}] public int X { get; init; }")]
     [DataRow("[First(\"s\"), {|JRPC016:Second(\"s\")|}] public int X { get; init; }")]
     public void LimitsAndKeywordsThatAreNotPossible(string property)
     {
@@ -257,8 +288,127 @@ public sealed class SchemaDiagnosticTests
             public sealed class PortAttribute() : RangeAttribute(1, 65535);
             public sealed class UnitAttribute([JsonRpcSchemaKeyword("unit")] string unit) : Attribute { public string Unit => unit; }
             public sealed class TextsAttribute([JsonRpcSchemaKeyword("x-enum-descriptions")] string unit) : Attribute { public string Unit => unit; }
+            public sealed class MarkerAttribute([JsonRpcSchemaKeyword("x-jsonrpc-schema")] string unit) : Attribute { public string Unit => unit; }
             public sealed class FirstAttribute([JsonRpcSchemaKeyword("x-unit")] string unit) : Attribute { public string Unit => unit; }
             public sealed class SecondAttribute([JsonRpcSchemaKeyword("x-unit")] string unit) : Attribute { public string Unit => unit; }
+            """);
+    }
+
+    [TestMethod]
+    public void UnnamedEnumKeyword()
+    {
+        ExpectError("[{|JRPC016:TextFormat((TextFormat)55)|}] public string? X { get; init; }");
+    }
+
+    [TestMethod]
+    public void InvalidKeywordTarget()
+    {
+        ExpectError("[{|JRPC016:Unit|}] public int X { get; init; }", """
+            public sealed class UnitAttribute([JsonRpcSchemaKeyword("x-unit", Target = (JsonRpcSchemaTarget)42)] string unit = "s") : Attribute { public string Unit => unit; }
+            """);
+    }
+
+    [TestMethod]
+    public void ValidationIsNotLostOnABaseType()
+    {
+        GeneratorHost.ExpectErrors(SchemaTests.Usings + """
+            public sealed class CheckAttribute : ValidationAttribute;
+            [{|JRPC016:Check|}] public record Base;
+            /** <summary>The settings.</summary> */ [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings : Base;
+            """, SchemaTests.Context());
+    }
+
+    [TestMethod]
+    public void ConstructorAndAccessorCodeCannotChangeDefaults()
+    {
+        ExpectError("public int {|JRPC014:X|} { get => 5; init { } }");
+        GeneratorHost.ExpectErrors("""
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings(int {|JRPC014:Size|} = 5)
+            {
+                /// <summary>The size.</summary>
+                public int Size { get; init; } = 42;
+            }
+            """, SchemaTests.Context());
+        GeneratorHost.ExpectErrors("""
+            /// <param name="X">The value.</param>
+            public record Base(int X = 5);
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings() : {|JRPC014:Base(42)|};
+            """, SchemaTests.Context());
+    }
+
+    [TestMethod]
+    public void OldJsonLosesAnInheritedInitDefault()
+    {
+        var compilation = GeneratorHost.CompileWithOldJson("""
+            /// <param name="X">The value.</param>
+            public record Base(int X = 5);
+            /** <summary>The settings.</summary> */ [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings : Base;
+            """ + SchemaTests.Context());
+        var error = GeneratorHost.Generate(compilation).Diagnostics.Single();
+        Assert.AreEqual("JRPC014", error.Id);
+        Assert.Contains("before .NET 11", error.GetMessage());
+    }
+
+    [TestMethod]
+    public void OldJsonLosesAnInitDefault()
+    {
+        var compilation = GeneratorHost.CompileWithOldJson(Settings("/** <summary>Value.</summary> */ public int X { get; init; } = 5;") + SchemaTests.Attributes + SchemaTests.Context());
+        var error = GeneratorHost.Generate(compilation).Diagnostics.Single();
+        Assert.AreEqual("JRPC014", error.Id);
+        Assert.Contains("before .NET 11", error.GetMessage());
+    }
+
+    [TestMethod]
+    public void PositionalDefaultsMustBeRepresentable()
+    {
+        GeneratorHost.ExpectErrors("""
+            /// <summary>The settings.</summary>
+            /// <param name="X">The value.</param>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings(double {|JRPC015:X|} = double.NaN);
+            """, SchemaTests.Context());
+    }
+
+    [TestMethod]
+    public void EnumValuesMustBeDistinctAndNonempty()
+    {
+        ExpectError("public Test? X { get; init; }", "public enum {|JRPC014:Test|} { }");
+        ExpectError("public Test? X { get; init; }", """
+            public enum Test : ulong { /** <summary>First.</summary> */ First = ulong.MaxValue, /** <summary>Second.</summary> */ {|JRPC014:Second|} = First }
+            """);
+    }
+
+    [TestMethod]
+    public void LimitsCannotBeSetTwice()
+    {
+        GeneratorHost.ExpectErrors(SchemaTests.Usings + """
+            /// <summary>The settings.</summary>
+            /// <param name="Size">The size.</param>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings([property: Range(0, 5)] [{|JRPC016:Range(0, 9)|}] int Size = 2);
+            """, SchemaTests.Context());
+    }
+
+    [TestMethod]
+    public void HiddenPropertyAndInaccessibleRecord()
+    {
+        GeneratorHost.ExpectErrors("""
+            public record Base { /** <summary>Old.</summary> */ public int X { get; init; } }
+            /** <summary>The settings.</summary> */ [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings : Base { /** <summary>New.</summary> */ public new int {|JRPC014:X|} { get; init; } }
+            """, SchemaTests.Context());
+        GeneratorHost.ExpectErrors("""
+            public partial class Outer
+            {
+                /** <summary>The settings.</summary> */ [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+                private sealed record {|JRPC012:Settings|};
+            }
             """);
     }
 

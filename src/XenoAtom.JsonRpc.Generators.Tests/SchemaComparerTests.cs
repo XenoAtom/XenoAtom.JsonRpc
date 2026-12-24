@@ -73,7 +73,9 @@ public sealed class SchemaComparerTests
     [DataRow("One,", "Zero = 0, /** <summary>1.</summary> */ One = 1,", "compatible: the value 'Zero' of 'kind' is new", "compatible: 'kind' has the default value \"Zero\" and had \"One\"")]
     [DataRow(", /** <summary>2.</summary> */ Two", "", "breaking: the value 'Two' of 'kind' is gone")]
     // Types
-    [DataRow("public long Count", "public int Count", "breaking: 'count' has the type 'integer' and had 'integer, format int64'")]
+    [DataRow("public int Size", "public short Size", "breaking: 'size' has the type 'integer, format int16' and had 'integer, format int32'")]
+    [DataRow("public int Weight", "public uint Weight", "breaking: 'parts/*/weight' has the type 'integer, format uint32' and had 'integer, format int32'")]
+    [DataRow("public long Count", "public int Count", "breaking: 'count' has the type 'integer, format int32' and had 'integer, format int64'")]
     [DataRow("public long Count", "public string? Count", "breaking: 'count' has the type 'string' and had 'integer, format int64'")]
     [DataRow("public Kind Kind { get; init; }", "public string Kind { get; init; } = \"\";", "breaking: 'kind' has the type 'string' and had 'enum'")]
     [DataRow("public string? Note { get; init; }", "public string Note { get; init; } = \"\";", "breaking: 'note' cannot be null and could", "compatible: 'note' has the default value \"\" and had null")]
@@ -106,10 +108,42 @@ public sealed class SchemaComparerTests
     [DataRow("A part.", "One part.")]
     [DataRow("1.</summary>", "The first.</summary>")]
     [DataRow("public string[] Texts { get; init; }", "public IReadOnlyList<string> Texts { get; init; }")]
-    [DataRow("public int Size", "public short Size")]
     public void EachChange(string text, string replacement, params string[] expected)
     {
         CollectionAssert.AreEqual(expected, Compare(s_published.Value, Change(text, replacement)));
+    }
+
+    [TestMethod]
+    [DataRow("1e-40", "1e-41")]
+    [DataRow("1e-20", "9.999999999999998e-21")]
+    public void TighteningASmallLimitBreaks(string before, string after)
+    {
+        var oldSchema = Change("1e30", before);
+        var newSchema = Change("1e30", after);
+        Assert.AreEqual("JRPC101", PublishedSchema.Check(oldSchema, newSchema).Single().Code);
+        Assert.AreEqual("JRPC102", PublishedSchema.Check(newSchema, oldSchema).Single().Code);
+    }
+
+    [TestMethod]
+    public void RecordKeywordsAlsoDescribeRecordsInDictionaries()
+    {
+        const string attribute = "public sealed class GroupAttribute([JsonRpcSchemaKeyword(\"x-group\")] string group) : Attribute { public string Group => group; }";
+        var current = Describe(Source.Replace("public sealed record Part", "[Group(\"display\")] public sealed record Part") + attribute);
+        Assert.AreEqual("JRPC102", PublishedSchema.Check(s_published.Value, current).Single().Code);
+    }
+
+    [TestMethod]
+    public void ErrorLineUsesThePropertyPathAndJsonEscapes()
+    {
+        foreach (var name in new[] { "é\\\"&", "properties", "weight" })
+        {
+            var source = Source.Replace("public Kind Kind", $"[JsonPropertyName(\"{name}\")] public Kind Kind");
+            var published = Describe(source);
+            var current = Describe(source.Replace("public Kind Kind { get; init; }", "public bool Kind { get; init; }"));
+            var error = PublishedSchema.Check(published, current).Single();
+            Assert.AreEqual("JRPC101", error.Code);
+            Assert.AreEqual($"    \"{name}\": {{", published.Split('\n')[error.Line - 1]);
+        }
     }
 
     [TestMethod]
@@ -133,7 +167,7 @@ public sealed class SchemaComparerTests
     {
         var error = PublishedSchema.Check(s_published.Value, Change("public int Weight", "public string? Weight")).Single();
         Assert.AreEqual("JRPC101", error.Code);
-        Assert.AreEqual("In the schema 'test', 'parts/*/weight' has the type 'string' and had 'integer'. JSON that somebody has stored would be refused, or mean something else: undo it, and give a new meaning a new name. When nobody has such JSON yet, delete this file and build with -p:UpdateContracts=true.", error.Message);
+        Assert.AreEqual("In the schema 'test', 'parts/*/weight' has the type 'string' and had 'integer, format int32'. Existing files may become invalid or change meaning. Undo the change or use a new name. If nobody uses this schema yet, delete this file and build with -p:UpdateContracts=true.", error.Message);
         Assert.Contains("\"weight\": {", s_published.Value.Split('\n')[error.Line - 1]);
 
         // Only the breaking ones, one by one
@@ -152,14 +186,34 @@ public sealed class SchemaComparerTests
     [DataRow("{")]
     [DataRow("[]")]
     [DataRow("{}")]
-    [DataRow("""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": "test", "properties": { "size": 5 } }""")]
-    [DataRow("""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": "test", "properties": { "size": { "type": [] } } }""")]
-    [DataRow("""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": null, "properties": {} }""")]
-    [DataRow("""{ "$schema": "http://json-schema.org/draft-07/schema#", "title": "other", "properties": {} }""")]
-    [DataRow("""{ "$schema": "https://json-schema.org/draft/2020-12/schema", "title": "test", "properties": {} }""")]
     public void FileThatIsNotTheSchema(string published)
     {
         Assert.AreEqual("JRPC103", PublishedSchema.Check(published, s_published.Value).Single().Code);
+    }
+
+    [TestMethod]
+    [DataRow("\"size\": {", "\"size\": 5, \"other\": {")]
+    [DataRow("\"type\": \"integer\"", "\"type\": []")]
+    [DataRow("\"title\": \"test\"", "\"title\": null")]
+    [DataRow("http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft/2020-12/schema")]
+    [DataRow("\"items\":", "\"missing\":")]
+    [DataRow("\"additionalProperties\": {", "\"missing\": {")]
+    [DataRow("\"additionalProperties\": false", "\"additionalProperties\": true")]
+    [DataRow("[\"string\", \"null\"]", "[\"string\", \"boolean\"]")]
+    [DataRow("\"title\": \"test\"", "\"title\": \"other\"")]
+    public void DamagedPublishedSchemaCannotBeUpdated(string text, string replacement)
+    {
+        Assert.Contains(text, s_published.Value);
+        var published = s_published.Value.Replace(text, replacement);
+        Assert.AreEqual("JRPC103", PublishedSchema.Check(published, s_published.Value).Single().Code);
+    }
+
+    [TestMethod]
+    public void ForeignDraftSevenSchemaIsNotOurs()
+    {
+        const string other = """{"$schema":"http://json-schema.org/draft-07/schema#","title":"test","type":"object","properties":{},"additionalProperties":false}""";
+        Assert.IsNull(PublishedSchema.CheckRemoved("test.schema.json", other));
+        Assert.AreEqual("JRPC103", PublishedSchema.Check(other, s_published.Value).Single().Code);
     }
 
     [TestMethod]

@@ -5,16 +5,16 @@
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
-/// What a <see cref="JsonRpcSchemaKeywordAttribute"/> describes.
+/// Specifies what a <see cref="JsonRpcSchemaKeywordAttribute"/> describes.
 /// </summary>
 public enum JsonRpcSchemaTarget
 {
     /// <summary>The record or the property that has the attribute.</summary>
-    Value,
+    Value = 0,
 
-    /// <summary>The text of a property, or each text of its list.</summary>
-    Text,
+    /// <summary>A string property or each string in a list.</summary>
+    Text = 1,
 
-    /// <summary>The keys of a dictionary. The keyword is beside the schema of its values.</summary>
-    Keys,
+    /// <summary>The keys of a dictionary. The keyword appears on the dictionary, beside <c>additionalProperties</c>.</summary>
+    Keys = 2,
 }

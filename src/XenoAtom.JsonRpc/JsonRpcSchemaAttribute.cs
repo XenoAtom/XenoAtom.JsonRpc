@@ -5,12 +5,13 @@
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
-/// Describes a record with a JSON Schema: the source generator writes it from the types, the initial values and the comments of the record, and the build compares it with the published one.
+/// Generates a draft 7 JSON Schema from a class or record. The build compares it with the published schema.
 /// </summary>
-/// <param name="name">The name of the schema, for example <c>sample.clock.settings</c>. It is also the name of its file, <c>sample.clock.settings.schema.json</c>.</param>
+/// <param name="name">The schema name without the file extension. For example, <c>sample.clock.settings</c> produces <c>sample.clock.settings.schema.json</c>.</param>
 /// <remarks>
-/// Another attribute can derive from this one. The generator finds the name by the name of the constructor parameter, <paramref name="name"/>, and does not run the constructor. So a constructor that changes it is an error.
-/// With <see cref="JsonRpcSchemaKeywordAttribute"/>, the other arguments of such an attribute become a part of the schema.
+/// The generator reads arguments where the attribute is used. It does not run constructors.
+/// A derived attribute must pass its parameter <paramref name="name"/> unchanged to the base constructor.
+/// Mark other parameters or properties with <see cref="JsonRpcSchemaKeywordAttribute"/> to include them in the schema.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Class, Inherited = false)]
 public class JsonRpcSchemaAttribute(string name) : Attribute

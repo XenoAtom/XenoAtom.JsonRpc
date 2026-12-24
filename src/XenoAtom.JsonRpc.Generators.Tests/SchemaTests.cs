@@ -121,6 +121,7 @@ public sealed class SchemaTests
             {
               "$schema": "http://json-schema.org/draft-07/schema#",
               "title": "sample.network",
+              "x-jsonrpc-schema": true,
               "description": "How the machine reaches its networks.",
               "type": "object",
               "properties": {
@@ -222,14 +223,14 @@ public sealed class SchemaTests
     [DataRow("public bool X { get; init; }", """{"type":"boolean","default":false}""")]
     [DataRow("public bool X { get; init; } = true;", """{"type":"boolean","default":true}""")]
     [DataRow("public bool? X { get; init; }", """{"type":["boolean","null"],"default":null}""")]
-    [DataRow("public byte X { get; init; } = 7;", """{"type":"integer","minimum":0,"maximum":255,"default":7}""")]
-    [DataRow("public sbyte X { get; init; } = -7;", """{"type":"integer","minimum":-128,"maximum":127,"default":-7}""")]
-    [DataRow("public short X { get; init; }", """{"type":"integer","minimum":-32768,"maximum":32767,"default":0}""")]
-    [DataRow("public ushort X { get; init; } = 'a';", """{"type":"integer","minimum":0,"maximum":65535,"default":97}""")]
-    [DataRow("public int X { get; init; } = 2 * Half; private const int Half = 21;", """{"type":"integer","minimum":-2147483648,"maximum":2147483647,"default":42}""")]
-    [DataRow("public int? X { get; init; } = 5;", """{"type":["integer","null"],"minimum":-2147483648,"maximum":2147483647,"default":5}""")]
-    [DataRow("public int? X { get; init; } = null;", """{"type":["integer","null"],"minimum":-2147483648,"maximum":2147483647,"default":null}""")]
-    [DataRow("public uint X { get; init; } = uint.MaxValue;", """{"type":"integer","minimum":0,"maximum":4294967295,"default":4294967295}""")]
+    [DataRow("public byte X { get; init; } = 7;", """{"type":"integer","format":"uint8","minimum":0,"maximum":255,"default":7}""")]
+    [DataRow("public sbyte X { get; init; } = -7;", """{"type":"integer","format":"int8","minimum":-128,"maximum":127,"default":-7}""")]
+    [DataRow("public short X { get; init; }", """{"type":"integer","format":"int16","minimum":-32768,"maximum":32767,"default":0}""")]
+    [DataRow("public ushort X { get; init; } = 'a';", """{"type":"integer","format":"uint16","minimum":0,"maximum":65535,"default":97}""")]
+    [DataRow("public int X { get; init; } = 2 * Half; private const int Half = 21;", """{"type":"integer","format":"int32","minimum":-2147483648,"maximum":2147483647,"default":42}""")]
+    [DataRow("public int? X { get; init; } = 5;", """{"type":["integer","null"],"format":"int32","minimum":-2147483648,"maximum":2147483647,"default":5}""")]
+    [DataRow("public int? X { get; init; } = null;", """{"type":["integer","null"],"format":"int32","minimum":-2147483648,"maximum":2147483647,"default":null}""")]
+    [DataRow("public uint X { get; init; } = uint.MaxValue;", """{"type":"integer","format":"uint32","minimum":0,"maximum":4294967295,"default":4294967295}""")]
     [DataRow("public long X { get; init; } = long.MinValue;", """{"type":"integer","format":"int64","default":-9223372036854775808}""")]
     [DataRow("public ulong X { get; init; } = 1;", """{"type":"integer","format":"uint64","minimum":0,"default":1}""")]
     [DataRow("public float X { get; init; } = 0.1f;", """{"type":"number","format":"float","default":0.1}""")]
@@ -237,7 +238,7 @@ public sealed class SchemaTests
     [DataRow("public double X { get; init; } = 5;", """{"type":"number","format":"double","default":5}""")]
     [DataRow("public decimal X { get; init; } = 1.50m;", """{"type":"number","format":"decimal","default":1.50}""")]
     [DataRow("public decimal X { get; init; } = 'a';", """{"type":"number","format":"decimal","default":97}""")]
-    [DataRow("public int X { get; init; } = default;", """{"type":"integer","minimum":-2147483648,"maximum":2147483647,"default":0}""")]
+    [DataRow("public int X { get; init; } = default;", """{"type":"integer","format":"int32","minimum":-2147483648,"maximum":2147483647,"default":0}""")]
     [DataRow("public string X { get; init; } = \"\";", """{"type":"string","default":""}""")]
     [DataRow("public string X { get; init; } = nameof(X) + \"\\\"\\n\";", """{"type":"string","default":"X\"\n"}""")]
     [DataRow("public string? X { get; init; }", """{"type":["string","null"],"default":null}""")]
@@ -247,7 +248,8 @@ public sealed class SchemaTests
     [DataRow("public Kind X { get; init; } = Kind.Two;", """{"type":"string","enum":["One","Two"],"x-enum-descriptions":{"One":"1.","Two":"2."},"default":"Two"}""")]
     [DataRow("public Kind? X { get; init; } = 0;", """{"type":["string","null"],"enum":["One","Two",null],"x-enum-descriptions":{"One":"1.","Two":"2."},"default":"One"}""")]
     [DataRow("public Kind[] X { get; init; } = [];", """{"type":"array","items":{"type":"string","enum":["One","Two"],"x-enum-descriptions":{"One":"1.","Two":"2."}},"default":[]}""")]
-    [DataRow("public List<int> X { get; set; } = [];", """{"type":"array","items":{"type":"integer","minimum":-2147483648,"maximum":2147483647},"default":[]}""")]
+    [DataRow("public List<int> X { get; set; } = [];", """{"type":"array","items":{"type":"integer","format":"int32","minimum":-2147483648,"maximum":2147483647},"default":[]}""")]
+    [DataRow("public ReadOnlyMemory<bool> X { get; init; }", """{"type":"array","items":{"type":"boolean"},"default":[]}""")]
     [DataRow("public IReadOnlyList<bool> X { get; init; } = [];", """{"type":"array","items":{"type":"boolean"},"default":[]}""")]
     [DataRow("[JsonPropertyName(\"y/z\")] public bool X { get; init; }", """{"type":"boolean","default":false}""")]
     public void TypesAndDefaultValues(string property, string expected)
@@ -256,14 +258,15 @@ public sealed class SchemaTests
     }
 
     [TestMethod]
-    [DataRow("[Range(1, 5)] public int X { get; init; } = 1;", """{"type":"integer","minimum":1,"maximum":5,"default":1}""")]
-    [DataRow("[Range(1, 5)] public byte? X { get; init; }", """{"type":["integer","null"],"minimum":1,"maximum":5,"default":null}""")]
+    [DataRow("[Range(1, 5)] public int X { get; init; } = 1;", """{"type":"integer","format":"int32","minimum":1,"maximum":5,"default":1}""")]
+    [DataRow("[Range(1, 5)] public byte? X { get; init; }", """{"type":["integer","null"],"format":"uint8","minimum":1,"maximum":5,"default":null}""")]
     [DataRow("[Range(-1, 9007199254740992.0)] public long X { get; init; }", """{"type":"integer","format":"int64","minimum":-1,"maximum":9007199254740992,"default":0}""")]
     [DataRow("[Range(1, double.PositiveInfinity)] public ulong X { get; init; } = 1;", """{"type":"integer","format":"uint64","minimum":1,"default":1}""")]
-    [DataRow("[Range(double.NegativeInfinity, 9)] public short X { get; init; }", """{"type":"integer","minimum":-32768,"maximum":9,"default":0}""")]
+    [DataRow("[Range(double.NegativeInfinity, 9)] public short X { get; init; }", """{"type":"integer","format":"int16","minimum":-32768,"maximum":9,"default":0}""")]
     [DataRow("[Range(0.5, 1e20)] public double X { get; init; } = 0.5;", """{"type":"number","format":"double","minimum":0.5,"maximum":1E+20,"default":0.5}""")]
+    [DataRow("[Range(0, 9007199254740991.0)] public decimal X { get; init; }", """{"type":"number","format":"decimal","minimum":0,"maximum":9007199254740991,"default":0}""")]
     [DataRow("[Range(0, 0.25)] public decimal X { get; init; }", """{"type":"number","format":"decimal","minimum":0,"maximum":0.25,"default":0}""")]
-    [DataRow("[Range(1, 5)] public int[] X { get; init; } = [];", """{"type":"array","items":{"type":"integer","minimum":1,"maximum":5},"default":[]}""")]
+    [DataRow("[Range(1, 5)] public int[] X { get; init; } = [];", """{"type":"array","items":{"type":"integer","format":"int32","minimum":1,"maximum":5},"default":[]}""")]
     [DataRow("[StringLength(4)] public string X { get; init; } = \"😀😀😀😀\";", """{"type":"string","maxLength":4,"default":"😀😀😀😀"}""")]
     [DataRow("[StringLength(4, MinimumLength = 1)] public string? X { get; init; }", """{"type":["string","null"],"minLength":1,"maxLength":4,"default":null}""")]
     [DataRow("[StringLength(4), MaxCount(2)] public string[] X { get; init; } = [];", """{"type":"array","maxItems":2,"items":{"type":"string","maxLength":4},"default":[]}""")]
@@ -316,7 +319,7 @@ public sealed class SchemaTests
             """, Context());
         using var document = JsonDocument.Parse(json);
         var properties = document.RootElement.GetProperty("properties");
-        Assert.AreEqual("""{"description":"The size.","type":"integer","minimum":1,"maximum":9,"default":5}""", JsonSerializer.Serialize(properties.GetProperty("size")));
+        Assert.AreEqual("""{"description":"The size.","type":"integer","format":"int32","minimum":1,"maximum":9,"default":5}""", JsonSerializer.Serialize(properties.GetProperty("size")));
         Assert.AreEqual("\"Two\"", properties.GetProperty("kind").GetProperty("default").GetRawText());
         var part = properties.GetProperty("parts").GetProperty("additionalProperties");
         Assert.AreEqual("""{"id":{"description":"The id.","type":"string","maxLength":3},"weight":{"description":"The weight.","type":"number","format":"double","default":1}}""", JsonSerializer.Serialize(part.GetProperty("properties")));
@@ -366,10 +369,135 @@ public sealed class SchemaTests
         """;
 
     [TestMethod]
+    public void KeywordsDoNotHideEachOther()
+    {
+        const string attributes = """
+            public sealed class UnitsAttribute([JsonRpcSchemaKeyword("x-unit")] string list, [JsonRpcSchemaKeyword("x-unit", Target = JsonRpcSchemaTarget.Text)] string text) : Attribute
+            {
+                public string List => list;
+                public string Text => text;
+            }
+            public sealed class OptionalAttribute([JsonRpcSchemaKeyword("x-unit")] string? name) : Attribute { public string? Name => name; }
+            """;
+        var value = DescribeProperty("[Units(\"list\", \"item\"), Optional(null)] public string[] X { get; set; } = [];", attributes);
+        Assert.AreEqual("""{"type":"array","items":{"type":"string","x-unit":"item"},"default":[],"x-unit":"list"}""", value);
+    }
+
+    [TestMethod]
+    public void CultureDoesNotAffectTheSchema()
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fr-FR");
+            var value = DescribeProperty("[Range(-0.25, 1.5)] public decimal X { get; set; } = -0.1m;");
+            Assert.AreEqual("""{"type":"number","format":"decimal","minimum":-0.25,"maximum":1.5,"default":-0.1}""", value);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+    }
+
+    [TestMethod]
+    public void LengthCountsUnicodeCodePointsAtBothEnds()
+    {
+        using var schema = JsonDocument.Parse(DescribeProperty("[StringLength(2, MinimumLength = 2)] public string X { get; set; } = \"😀a\";"));
+        var validator = new SchemaValidator(schema.RootElement);
+        Assert.IsNotEmpty(validator.Validate(JsonElement.Parse("\"😀\"")));
+        Assert.IsEmpty(validator.Validate(JsonElement.Parse("\"😀a\"")));
+        Assert.IsNotEmpty(validator.Validate(JsonElement.Parse("\"😀ab\"")));
+    }
+
+    [TestMethod]
+    public void ContractAndSchemaCannotCollideInTheGenerator()
+    {
+        var files = GeneratorHost.GenerateValid(GeneratorHost.Compile("""
+            namespace Test { [JsonRpcContract("clock", 1)] public interface Schema { Task TickAsync(CancellationToken cancellationToken); } }
+            /** <summary>The settings.</summary> */ [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings;
+            """, Context()));
+        Assert.HasCount(2, files);
+    }
+
+    [TestMethod]
+    public void OverrideKeepsInheritedLimitsAndKeywords()
+    {
+        var schema = Describe(Attributes, Usings + """
+            [AttributeUsage(AttributeTargets.Property, Inherited = false)]
+            public sealed class LocalAttribute([JsonRpcSchemaKeyword("x-local")] string text) : Attribute { public string Text => text; }
+            public record Base
+            {
+                [Local("local"), TextFormat(TextFormat.Address), StringLength(40)]
+                public virtual string? Name { get; init; }
+            }
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings : Base
+            {
+                /// <summary>The name.</summary>
+                public override string? Name { get; init; } = "a";
+            }
+            """, Context());
+        using var document = JsonDocument.Parse(schema);
+        var name = document.RootElement.GetProperty("properties").GetProperty("name");
+        Assert.AreEqual(40, name.GetProperty("maxLength").GetInt32());
+        Assert.AreEqual("Address", name.GetProperty("x-format").GetString());
+        Assert.IsFalse(name.TryGetProperty("x-local", out _));
+        Assert.AreEqual("a", name.GetProperty("default").GetString());
+    }
+
+    [TestMethod]
+    public void InheritedPositionalPropertyKeepsItsDefaultAndDocumentation()
+    {
+        var schema = Describe(Usings + """
+            /// <param name="Size">The size.</param>
+            public record Base([Range(1, 10)] int Size = 5);
+            public class Outer
+            {
+                /// <summary>The settings.</summary>
+                [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+                public sealed record Settings : Base;
+            }
+            """, Context("Outer.Settings"));
+        using var document = JsonDocument.Parse(schema);
+        var size = document.RootElement.GetProperty("properties").GetProperty("size");
+        Assert.AreEqual(5, size.GetProperty("default").GetInt32());
+        Assert.AreEqual(10, size.GetProperty("maximum").GetInt32());
+        Assert.AreEqual("The size.", size.GetProperty("description").GetString());
+    }
+
+    [TestMethod]
+    public void PartialRecordWithoutADocumentationFile()
+    {
+        var compilation = GeneratorHost.Compile(["""
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed partial record Settings;
+            """, """
+            /// <summary>The settings.</summary>
+            /// <param name="Size">The size.</param>
+            public partial record Settings(int Size = 42);
+            """, Context()], Microsoft.CodeAnalysis.DocumentationMode.None);
+        var files = GeneratorHost.GenerateValid(compilation);
+        Assert.Contains("The size.", files.Single().Value);
+    }
+
+    [TestMethod]
+    public void UnusualEnumDefaults()
+    {
+        const string types = """
+            public enum Signed : long { /** <summary>Low.</summary> */ Low = long.MinValue }
+            public enum Unsigned : ulong { /** <summary>High.</summary> */ [JsonStringEnumMemberName("max")] High = ulong.MaxValue }
+            """;
+        Assert.Contains("\"default\":\"Low\"", DescribeProperty("public Signed X { get; init; } = Signed.Low;", types));
+        Assert.Contains("\"default\":\"max\"", DescribeProperty("public Unsigned X { get; init; } = Unsigned.High;", types));
+    }
+
+    [TestMethod]
     public void GeneratedFileHasTheSchema()
     {
         var files = GeneratorHost.GenerateValid(GeneratorHost.Compile(Attributes, Usings + Network, Context().Replace("public sealed", "internal sealed")), out var output);
-        CollectionAssert.AreEqual(new[] { "sample.network.schema.g.cs" }, files.Keys.ToArray());
+        CollectionAssert.AreEqual(new[] { "sample.network.schema-json.g.cs" }, files.Keys.ToArray());
         var attribute = output.Assembly.GetAttributes().Single(static attribute => attribute.AttributeClass!.Name == "JsonRpcGeneratedFileAttribute");
         Assert.AreEqual("sample.network.schema.json", attribute.ConstructorArguments[0].Value);
         Assert.AreEqual(Describe(Attributes, Usings + Network, Context().Replace("public sealed", "internal sealed")), ((string)attribute.ConstructorArguments[1].Value!).ReplaceLineEndings("\n"));

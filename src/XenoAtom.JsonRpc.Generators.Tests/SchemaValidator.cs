@@ -65,7 +65,7 @@ internal sealed class SchemaValidator(JsonElement root, IReadOnlyDictionary<stri
                 "minimum" => value.ValueKind != JsonValueKind.Number || value.GetDecimal() >= expected.GetDecimal(),
                 "maximum" => value.ValueKind != JsonValueKind.Number || value.GetDecimal() <= expected.GetDecimal(),
                 "exclusiveMinimum" => value.ValueKind != JsonValueKind.Number || value.GetDecimal() > expected.GetDecimal(),
-                "minLength" => value.ValueKind != JsonValueKind.String || value.GetString()!.Length >= expected.GetInt32(),
+                "minLength" => value.ValueKind != JsonValueKind.String || value.GetString()!.EnumerateRunes().Count() >= expected.GetInt32(),
                 "pattern" => value.ValueKind != JsonValueKind.String || Regex.IsMatch(value.GetString()!, expected.GetString()!, RegexOptions.ECMAScript),
                 "format" => value.ValueKind != JsonValueKind.String || HasFormat(expected.GetString()!, value.GetString()!),
                 "maxLength" => value.ValueKind != JsonValueKind.String || value.GetString()!.EnumerateRunes().Count() <= expected.GetInt32(),

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 
 namespace XenoAtom.JsonRpc.Build;
@@ -79,8 +80,8 @@ internal static class PublishedSchema
     /// <returns>The error, or null when this library has not written the file.</returns>
     public static ContractError? CheckRemoved(string fileName, string published) => !IsSchema(fileName, published) ? null : new ContractError(
         ContractError.Breaking,
-        $"The project has no schema '{Path.GetFileName(fileName).Substring(0, Path.GetFileName(fileName).Length - Extension.Length)}' any more. JSON that somebody has stored loses its meaning: restore it, or delete this file when nobody has such JSON.",
-        PublishedContract.FindLine(published, ["\"title\":"]));
+        $"The project has no schema '{Path.GetFileName(fileName).Substring(0, Path.GetFileName(fileName).Length - Extension.Length)}' any more. Restore the schema or delete this file if nobody uses it.",
+        FindLine(published, ["title"]));
 
     private static List<ContractError> Check(string published, string name, List<ContractChange> changes)
     {
@@ -89,21 +90,47 @@ internal static class PublishedSchema
         {
             return breaking.ConvertAll(change => new ContractError(
                 ContractError.Breaking,
-                $"In the schema '{name}', {change.Text}. JSON that somebody has stored would be refused, or mean something else: undo it, and give a new meaning a new name. " +
-                "When nobody has such JSON yet, delete this file and build with -p:UpdateContracts=true.",
-                PublishedContract.FindLine(published, change.Place)));
+                $"In the schema '{name}', {change.Text}. Existing files may become invalid or change meaning. Undo the change or use a new name. " +
+                "If nobody uses this schema yet, delete this file and build with -p:UpdateContracts=true.",
+                FindLine(published, change.Place)));
         }
 
         if (changes.Count == 0) return [];
         return [new ContractError(
             ContractError.NotPublished,
             $"The schema '{name}' has changed since it was published: {string.Join(", ", changes.Select(static change => change.Text))}. Review this, then build with -p:UpdateContracts=true to publish it again.",
-            PublishedContract.FindLine(published, changes[0].Place))];
+            FindLine(published, changes[0].Place))];
+    }
+
+    // A name can be escaped in several ways, or occur in a different record earlier in the file.
+    private static int FindLine(string published, string[] path)
+    {
+        if (path.Length == 0) return 1;
+        var bytes = Encoding.UTF8.GetBytes(published);
+        var reader = new Utf8JsonReader(bytes);
+        var index = 0;
+        while (reader.Read())
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName) continue;
+            if (reader.ValueTextEquals(path[index]))
+            {
+                if (++index == path.Length) return bytes.Take((int)reader.TokenStartIndex).Count(static b => b == '\n') + 1;
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        return 1;
     }
 
     private static string GetName(JsonElement schema)
     {
-        if (schema.GetProperty("$schema").GetString() != Draft || schema.GetProperty("properties").ValueKind != JsonValueKind.Object) throw new FormatException("It is not a JSON Schema draft 7 of a record.");
+        if (schema.GetProperty("$schema").GetString() != Draft || !schema.GetProperty("x-jsonrpc-schema").GetBoolean() ||
+            schema.GetProperty("type").GetString() != "object" || schema.GetProperty("properties").ValueKind != JsonValueKind.Object ||
+            schema.GetProperty("additionalProperties").ValueKind != JsonValueKind.False)
+            throw new FormatException("Expected a draft 7 record schema from XenoAtom.JsonRpc.");
         return schema.GetProperty("title").GetString() ?? throw new FormatException("The member 'title' is null.");
     }
 }

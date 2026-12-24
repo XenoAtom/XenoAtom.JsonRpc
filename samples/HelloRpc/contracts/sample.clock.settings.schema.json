@@ -1,12 +1,14 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "sample.clock.settings",
+  "x-jsonrpc-schema": true,
   "description": "How the clock looks.",
   "type": "object",
   "properties": {
     "hours": {
       "description": "The number of hours on the dial.",
       "type": "integer",
+      "format": "int32",
       "minimum": 12,
       "maximum": 24,
       "default": 12

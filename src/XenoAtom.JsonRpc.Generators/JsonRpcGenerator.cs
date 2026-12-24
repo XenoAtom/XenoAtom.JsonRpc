@@ -79,7 +79,8 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
         context.RegisterSourceOutput(schemas.Combine(equalSchemas), static (output, value) =>
         {
             var (schema, equalSchemas) = value;
-            if (!equalSchemas.Contains((schema.Type, schema.Name))) output.AddSource(schema.Name + ".schema.g.cs", SourceText.From(WriteSchema(schema), Encoding.UTF8));
+            // A contract's hint name is a qualified C# identifier. A hyphen keeps the two sets disjoint.
+            if (!equalSchemas.Contains((schema.Type, schema.Name))) output.AddSource(schema.Name + ".schema-json.g.cs", SourceText.From(WriteSchema(schema), Encoding.UTF8));
         });
 
         var duplicateSchemas = equalSchemas.SelectMany(static (names, _) => names).Combine(context.CompilationProvider);
@@ -104,7 +105,16 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
     private static void ReportDuplicate(SourceProductionContext output, DiagnosticDescriptor descriptor, string code, string name, Compilation compilation)
     {
         var symbol = DocumentationCommentId.GetFirstSymbolForDeclarationId("T:" + code.Replace("global::", "").Replace("@", ""), compilation);
-        output.ReportDiagnostic(Diagnostic.Create(descriptor, symbol?.Locations.FirstOrDefault(), name));
+        var location = symbol?.Locations.FirstOrDefault();
+        if (symbol is { Locations.Length: > 1 })
+        {
+            // The first part of a partial type need not be the one that declares the name.
+            var attribute = descriptor == Diagnostics.DuplicateSchema ? "JsonRpcSchemaAttribute" : "JsonRpcContractAttribute";
+            var reference = Attributes.FindAll(symbol, attribute).FirstOrDefault()?.ApplicationSyntaxReference;
+            location = reference?.GetSyntax(output.CancellationToken).FirstAncestorOrSelf<TypeDeclarationSyntax>()?.Identifier.GetLocation() ?? location;
+        }
+
+        output.ReportDiagnostic(Diagnostic.Create(descriptor, location, name));
     }
 
     /// <summary>Writes the file of a schema. It has no code: the build finds the document in the assembly.</summary>

@@ -117,18 +117,7 @@ internal sealed class ContractParser
         if (_maxAttachments < 0) ReportContract("MaxAttachments cannot be below 0");
         if (_contract.IsGenericType) ReportContract("it cannot be generic, or be inside of a generic type");
         if (!_contract.Interfaces.IsEmpty) ReportContract("it cannot have a base interface");
-        if (!IsVisible(_contract)) ReportContract("it and the types around it must be public or internal");
-    }
-
-    /// <summary>Gets whether the generated file can use a type.</summary>
-    private static bool IsVisible(INamedTypeSymbol type)
-    {
-        for (INamedTypeSymbol? current = type; current is not null; current = current.ContainingType)
-        {
-            if (current.IsFileLocal || current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal)) return false;
-        }
-
-        return true;
+        if (!TypeChecker.IsVisible(_contract)) ReportContract("it and the types around it must be public or internal");
     }
 
     /// <summary>
@@ -209,7 +198,7 @@ internal sealed class ContractParser
             // At the interface, or at the method when it is in another project.
             if (type.IsGenericType) Report(type, "it cannot be generic, or be inside of a generic type");
             if (type.Interfaces.Length != 1 || !Attributes.Is(type.Interfaces[0], "System", "IAsyncDisposable")) Report(type, "its only base interface must be IAsyncDisposable, because DisposeAsync ends it");
-            if (!IsVisible(type)) Report(type, "it and the types around it must be public or internal");
+            if (!TypeChecker.IsVisible(type)) Report(type, "it and the types around it must be public or internal");
 
             var name = Names.ToCamelCase(Names.WithoutPrefix(type.Name));
             if (_objects.Any(item => item.Name == name)) Report(type, $"another one of the contract '{_name}' has the name '{name}' too");

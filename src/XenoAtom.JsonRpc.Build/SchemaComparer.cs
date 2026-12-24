@@ -34,7 +34,7 @@ namespace XenoAtom.JsonRpc.Build;
 /// </remarks>
 internal sealed class SchemaComparer
 {
-    /// <summary>The comments of the values of an enum: the only keyword with <c>x-</c> of this library.</summary>
+    /// <summary>The comments of the values of an enum are not part of its type.</summary>
     private const string EnumDescriptions = "x-enum-descriptions";
 
     /// <summary>What a value is. Another one is another type.</summary>
@@ -76,12 +76,14 @@ internal sealed class SchemaComparer
     /// <param name="place">The place of the object in the published file.</param>
     private void CompareMembers(string path, JsonElement oldObject, JsonElement newObject, string[] place)
     {
+        if (oldObject.GetProperty("type").GetString() != "object" || oldObject.GetProperty("additionalProperties").ValueKind != JsonValueKind.False)
+            throw new FormatException("Expected a record with additionalProperties set to false.");
         var (oldMembers, newMembers) = (oldObject.GetProperty("properties"), newObject.GetProperty("properties"));
         var (oldRequired, newRequired) = (GetNames(oldObject, "required"), GetNames(newObject, "required"));
         foreach (var member in oldMembers.EnumerateObject())
         {
             var subject = $"'{path}{member.Name}'";
-            string[] memberPlace = [.. place, $"{JsonSerializer.Serialize(member.Name)}: {{"];
+            string[] memberPlace = [.. place, "properties", member.Name];
             if (!newMembers.TryGetProperty(member.Name, out var newMember))
             {
                 Add(true, $"{subject} is gone", memberPlace);
@@ -119,12 +121,19 @@ internal sealed class SchemaComparer
         CompareEnum(subject, oldValue, newValue, place);
         CompareKeywords(subject, oldValue, newValue, isBreaking: true, place);
 
-        if (oldValue.TryGetProperty("items", out var oldItems)) CompareValue(path + "/*", oldItems, newValue.GetProperty("items"), [.. place, "\"items\": {"]);
-        if (!oldValue.TryGetProperty("additionalProperties", out var oldEntry) || oldEntry.ValueKind != JsonValueKind.Object) return true;
-        var newEntry = newValue.GetProperty("additionalProperties");
-        string[] entryPlace = [.. place, "\"additionalProperties\": {"];
-        CompareKeywords($"'{path}/*'", oldEntry, newEntry, isBreaking: true, entryPlace);
-        CompareMembers(path + "/*/", oldEntry, newEntry, entryPlace);
+        if (oldType == "array")
+        {
+            CompareValue(path + "/*", oldValue.GetProperty("items"), newValue.GetProperty("items"), [.. place, "items"]);
+        }
+        else if (oldType == "object")
+        {
+            var oldEntry = oldValue.GetProperty("additionalProperties");
+            var newEntry = newValue.GetProperty("additionalProperties");
+            string[] entryPlace = [.. place, "additionalProperties"];
+            CompareKeywords($"'{path}/*'", oldEntry, newEntry, isBreaking: false, entryPlace);
+            CompareMembers(path + "/*/", oldEntry, newEntry, entryPlace);
+        }
+
         return true;
     }
 
@@ -133,13 +142,15 @@ internal sealed class SchemaComparer
         var hadLimit = oldValue.TryGetProperty(keyword, out var oldLimit);
         var hasLimit = newValue.TryGetProperty(keyword, out var newLimit);
         if (!hadLimit && !hasLimit) return;
+        // Decimal rounds very small floating-point limits to zero. Use the same type as the writer.
+        var floating = oldValue.TryGetProperty("format", out var format) && format.GetString() is "float" or "double";
         var difference = !hasLimit ? 1 : !hadLimit ? -1 : isUpper ? CompareNumbers(newLimit, oldLimit) : CompareNumbers(oldLimit, newLimit);
         if (difference == 0) return;
         Add(difference < 0, $"{subject} has {(hasLimit ? $"the {text} {newLimit.GetRawText()}" : $"no {text}")} and had {(hadLimit ? oldLimit.GetRawText() : "none")}", place);
-    }
 
-    private static int CompareNumbers(JsonElement first, JsonElement second) =>
-        first.TryGetDecimal(out var firstDecimal) && second.TryGetDecimal(out var secondDecimal) ? firstDecimal.CompareTo(secondDecimal) : first.GetDouble().CompareTo(second.GetDouble());
+        int CompareNumbers(JsonElement first, JsonElement second) =>
+            floating ? first.GetDouble().CompareTo(second.GetDouble()) : first.GetDecimal().CompareTo(second.GetDecimal());
+    }
 
     private void CompareEnum(string subject, JsonElement oldValue, JsonElement newValue, string[] place)
     {
@@ -166,7 +177,14 @@ internal sealed class SchemaComparer
     {
         var type = value.GetProperty("type");
         canBeNull = type.ValueKind == JsonValueKind.Array;
-        var name = canBeNull ? type.EnumerateArray().Select(static item => item.GetString()!).First(static item => item != "null") : type.GetString()!;
+        if (canBeNull)
+        {
+            if (type.GetArrayLength() != 2 || (type[0].GetString() == "null") == (type[1].GetString() == "null"))
+                throw new FormatException("Expected a type and 'null' for a nullable member.");
+            type = type[0].GetString() == "null" ? type[1] : type[0];
+        }
+
+        var name = type.GetString() ?? throw new FormatException("Expected a type name.");
         if (value.TryGetProperty("enum", out _)) name = "enum";
         return string.Join(", ", s_typeKeywords.Where(keyword => value.TryGetProperty(keyword, out _)).Select(keyword => $"{keyword} {value.GetProperty(keyword).GetString()}").Prepend(name));
     }

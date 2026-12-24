@@ -63,6 +63,11 @@ internal static class Literals
         };
     }
 
+    /// <summary>Checks that a keyword can use names for all its enum values, including those in an array.</summary>
+    public static bool HasUnnamedEnum(TypedConstant constant) =>
+        !constant.IsNull && (constant.Kind == TypedConstantKind.Array ? constant.Values.Any(HasUnnamedEnum) :
+            constant.Kind == TypedConstantKind.Enum && constant.Type is INamedTypeSymbol type && FindField(type, constant.Value) is null);
+
     /// <summary>
     /// Gets the default value of a parameter, which can have any type that a contract allows.
     /// </summary>

@@ -17,7 +17,7 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor UnreadableAttribute = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' needs a parameter '{1}': the generator cannot find the value otherwise");
     public static readonly DiagnosticDescriptor ChangedArgument = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' must pass its parameter '{1}' unchanged to the parameter '{1}' of its base: the generator reads the value where the attribute is used, and does not run the constructor");
     public static readonly DiagnosticDescriptor PropertySetInConstructor = Error("JRPC001", "Unreadable attribute", "The constructor of '{0}' cannot set '{1}', because the generator does not run it: set '{1}' where the attribute is used");
-    public static readonly DiagnosticDescriptor KeywordWithInitialValue = Error("JRPC001", "Unreadable attribute", "'{0}' of '{1}' cannot have an initial value: the generator reads the value where the attribute is used, and a property that is not set there has no keyword in the schema");
+    public static readonly DiagnosticDescriptor KeywordWithInitialValue = Error("JRPC001", "Unreadable attribute", "'{1}.{0}' cannot have an initializer. Set the keyword where you use the attribute");
     public static readonly DiagnosticDescriptor DuplicateMethod = Error("JRPC002", "Two methods with the same name", "The contract has more than one method with the name '{0}'");
     public static readonly DiagnosticDescriptor DuplicateContract = Error("JRPC002", "Two contracts with the same name", "The project has more than one contract with the name '{0}' and this version. Upper and lower case make no difference, because each contract has a file with its description");
     public static readonly DiagnosticDescriptor InvalidContract = Error("JRPC003", "Interface that cannot be a contract", "'{0}' cannot be a contract: {1}");
@@ -33,12 +33,12 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidConverter = Error("JRPC009", "Invalid converter of an attachment", "'{0}' cannot be the converter of the attachment '{1}': it must derive from JsonConverter<{1}>, not be abstract, and have a public constructor without parameters");
     public static readonly DiagnosticDescriptor OneWayWithResult = Error("JRPC010", "[OneWay] with a result", "'{0}' has a [OneWay], so it gets no answer and must return Task or ValueTask");
     public static readonly DiagnosticDescriptor InvalidObject = Error("JRPC011", "Object with a connection of its own that is not possible", "'{0}' is an object with a connection of its own: {1}");
-    public static readonly DiagnosticDescriptor DuplicateSchema = Error("JRPC002", "Two schemas with the same name", "The project has more than one schema with the name '{0}'. Upper and lower case make no difference, because each schema has a file");
+    public static readonly DiagnosticDescriptor DuplicateSchema = Error("JRPC002", "Two schemas with the same name", "The project has more than one schema named '{0}'. Schema file names must be unique even on a case-insensitive file system");
     public static readonly DiagnosticDescriptor InvalidSchema = Error("JRPC012", "Class that cannot have a schema", "'{0}' cannot have a schema: {1}");
-    public static readonly DiagnosticDescriptor MissingDescription = Error("JRPC013", "Missing description", "'{0}' needs a <summary>: the schema '{1}' describes each of its parts");
+    public static readonly DiagnosticDescriptor MissingDescription = Error("JRPC013", "Missing description", "'{0}' needs a <summary> for the schema '{1}'. For a positional parameter, use <param> on the record");
     public static readonly DiagnosticDescriptor UnsupportedSchemaType = Error("JRPC014", "Type not allowed in a schema", "The type '{0}' is not allowed in a schema: {1}");
-    public static readonly DiagnosticDescriptor InvalidDefault = Error("JRPC015", "Invalid default value", "'{0}' has no default value that a schema can have: {1}");
-    public static readonly DiagnosticDescriptor InvalidLimit = Error("JRPC016", "Invalid limit or keyword", "[{0}] is not possible for '{1}': {2}");
+    public static readonly DiagnosticDescriptor InvalidDefault = Error("JRPC015", "Invalid default value", "The default value of '{0}' is invalid: {1}");
+    public static readonly DiagnosticDescriptor InvalidLimit = Error("JRPC016", "Invalid limit or keyword", "[{0}] is invalid on '{1}': {2}");
 
     private static DiagnosticDescriptor Error(string id, string title, string message) => new(id, title, message, "XenoAtom.JsonRpc", DiagnosticSeverity.Error, isEnabledByDefault: true);
 }

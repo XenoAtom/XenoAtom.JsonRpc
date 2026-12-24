@@ -18,7 +18,10 @@ namespace XenoAtom.JsonRpc.Generators;
 /// </remarks>
 internal static class SchemaWriter
 {
-    /// <summary>The keyword that no attribute can write.</summary>
+    /// <summary>The build uses this marker to distinguish our documents from other draft 7 schemas.</summary>
+    public const string Marker = "x-jsonrpc-schema";
+
+    /// <summary>The descriptions of the values of an enum.</summary>
     public const string EnumDescriptions = "x-enum-descriptions";
 
     /// <summary>
@@ -32,6 +35,7 @@ internal static class SchemaWriter
         json.StartObject();
         json.Write("$schema", "\"http://json-schema.org/draft-07/schema#\"");
         json.Write("title", Literals.ToJson(name));
+        json.Write(Marker, "true");
         WriteContent(json, record);
         json.EndObject();
         return json.ToString();
@@ -42,6 +46,19 @@ internal static class SchemaWriter
         if (node.Description.Length > 0) json.Write("description", Literals.ToJson(node.Description));
         var (type, others) = node.Shape is TypeShape.Enum ? ("string", []) : node.Shape is TypeShape.Object ? ("object", []) : OpenRpcWriter.GetSimpleSchema(node.Shape);
         json.Write("type", node.CanBeNull ? $"[\"{type}\", \"null\"]" : $"\"{type}\"");
+
+        // A range can hide the difference between two integer types. Keep their formats even then.
+        var format = node.Shape switch
+        {
+            TypeShape.Byte => "uint8",
+            TypeShape.SByte => "int8",
+            TypeShape.Int16 => "int16",
+            TypeShape.UInt16 => "uint16",
+            TypeShape.Int32 => "int32",
+            TypeShape.UInt32 => "uint32",
+            _ => null,
+        };
+        if (format is not null) json.Write("format", Literals.ToJson(format));
 
         // The limits of the type, unless the property has its own, which are never wider
         foreach (var (key, value) in others)

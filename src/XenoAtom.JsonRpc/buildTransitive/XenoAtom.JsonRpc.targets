@@ -58,13 +58,20 @@
       <_JsonRpcContractsFolder>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(JsonRpcContractsFolder)'))</_JsonRpcContractsFolder>
       <!-- Written last and only without an error, so an error comes again with the next build. -->
       <_JsonRpcStamp>$(_JsonRpcOutputFolder).stamp</_JsonRpcStamp>
-      <_JsonRpcOutputs>$(_JsonRpcStamp)</_JsonRpcOutputs>
-      <!-- A file that never exists: an update always runs. -->
-      <_JsonRpcOutputs Condition="'$(UpdateContracts)' == 'true'">$(_JsonRpcStamp).update</_JsonRpcOutputs>
     </PropertyGroup>
+    <!-- The stamp lists the files we wrote. A missing output is not a removed contract or schema. -->
+    <ReadLinesFromFile File="$(_JsonRpcStamp)" Condition="Exists('$(_JsonRpcStamp)')">
+      <Output TaskParameter="Lines" ItemName="_JsonRpcPreviousFile" />
+    </ReadLinesFromFile>
     <ItemGroup>
+      <_JsonRpcMissing Include="@(_JsonRpcPreviousFile)" Condition="!Exists('%(_JsonRpcPreviousFile.Identity)')" />
       <_JsonRpcInput Include="@(IntermediateAssembly->'%(FullPath)');$(JsonRpcBuildAssembly);$(_JsonRpcContractsFolder)\*.openrpc.json;$(_JsonRpcContractsFolder)\*.schema.json" />
     </ItemGroup>
+    <PropertyGroup>
+      <_JsonRpcOutputs>$(_JsonRpcStamp)</_JsonRpcOutputs>
+      <!-- A file that never exists: an update or a repair always runs. -->
+      <_JsonRpcOutputs Condition="'$(UpdateContracts)' == 'true' or '@(_JsonRpcMissing)' != ''">$(_JsonRpcStamp).update</_JsonRpcOutputs>
+    </PropertyGroup>
   </Target>
 
   <!--
@@ -88,7 +95,10 @@
           Inputs="@(_JsonRpcInput)"
           Outputs="$(_JsonRpcOutputs)">
     <WriteJsonRpcFiles Assembly="@(IntermediateAssembly->'%(FullPath)')" OutputFolder="$(_JsonRpcOutputFolder)" ContractsFolder="$(_JsonRpcContractsFolder)" UpdateContracts="$(UpdateContracts)" />
-    <Touch Files="$(_JsonRpcStamp)" AlwaysCreate="true" />
+    <ItemGroup>
+      <_JsonRpcWritten Include="$(_JsonRpcOutputFolder)\**\*" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_JsonRpcStamp)" Lines="@(_JsonRpcWritten)" Overwrite="true" />
   </Target>
 
   <!-- Also when the target above had nothing to do. `dotnet clean` deletes what is in FileWrites. -->

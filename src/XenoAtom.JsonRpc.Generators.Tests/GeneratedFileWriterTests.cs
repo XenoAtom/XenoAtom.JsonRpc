@@ -193,7 +193,8 @@ public sealed class GeneratedFileWriterTests
     [TestMethod]
     public void SchemaOfAnotherGeneratorIsNotCompared()
     {
-        Assert.IsEmpty(Write(true, ("other.schema.json", "{}"), ("text.schema.json", "no JSON"), ("folder/" + Schema, DescribeSettings("public int Size { get; init; }"))));
+        const string other = """{"$schema":"http://json-schema.org/draft-07/schema#","title":"other","type":"object","properties":{},"additionalProperties":false}""";
+        Assert.IsEmpty(Write(true, ("other.schema.json", other), ("text.schema.json", "no JSON"), ("folder/" + Schema, DescribeSettings("public int Size { get; init; }"))));
         Assert.IsFalse(Directory.Exists(Contracts));
         Assert.IsTrue(File.Exists(Path.Combine(Output, "other.schema.json")));
     }

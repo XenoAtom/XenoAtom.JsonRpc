@@ -5,11 +5,11 @@
 namespace XenoAtom.JsonRpc;
 
 /// <summary>
-/// Limits how many values a list or a dictionary has in a record with a <see cref="JsonRpcSchemaAttribute"/>.
+/// Sets the maximum number of items in a list or entries in a dictionary in a generated JSON Schema.
 /// </summary>
-/// <param name="count">The highest number of values, from 1.</param>
+/// <param name="count">The maximum count. The generator reports an error if it is less than 1.</param>
 /// <remarks>
-/// This attribute exists because the one of .NET, <c>[MaxLength]</c>, gives a warning about trimming.
+/// Unlike <c>[MaxLength]</c>, this attribute does not cause a trimming warning. It does not validate values at runtime.
 /// </remarks>
 [AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
 public sealed class MaxCountAttribute(int count) : Attribute

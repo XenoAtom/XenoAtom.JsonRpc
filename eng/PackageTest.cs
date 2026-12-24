@@ -174,6 +174,11 @@ internal sealed class SchemaPart(string root, string[] frameworks) : Part(root, 
         Build(true);
         Check(times.SequenceEqual(GetTimes()), "then nothing");
 
+        Step("Missing schema in obj");
+        foreach (var path in outputs) File.Delete(path);
+        Build(true);
+        Check(outputs.All(path => File.ReadAllText(path) == first), "a build restores the missing schema in each target framework");
+
         Step("Compatible change");
         var compatible = Settings.Replace("Range(1, 24)", "Range(1, 48)");
         WriteContract(compatible);
