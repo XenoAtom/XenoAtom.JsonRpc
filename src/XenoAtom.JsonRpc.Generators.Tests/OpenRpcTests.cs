@@ -279,6 +279,25 @@ public sealed partial class OpenRpcTests
         Assert.IsFalse(Schema("Defaults").TryGetProperty("required", out _));
     }
 
+    /// <summary>As for <c>System.Text.Json</c>, a <c>[JsonIgnore]</c> also counts for what the property overrides, and an override does not inherit it.</summary>
+    [TestMethod]
+    public void IgnoredOverrides()
+    {
+        var description = Parse(Describe("""
+            [JsonRpcContract("test", 1, Json = typeof(Json))] public interface ITest { Task SetAsync(Request request, Again again, CancellationToken cancellationToken); }
+            public class First { public virtual int Ignored { get; set; } public virtual int Kept { get; set; } }
+            public class Second : First { public override int Ignored { get; set; } [JsonIgnore] public override int Kept { get; set; } }
+            public class Request : Second { [JsonIgnore] public override int Ignored { get; set; } public override int Kept { get; set; } }
+            public sealed class Again : Request { public override int Ignored { get; set; } }
+            [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+            [JsonSerializable(typeof(Request)), JsonSerializable(typeof(Again))] public sealed partial class Json : JsonSerializerContext;
+            """).Json);
+        CollectionAssert.AreEqual(new[] { "kept" }, GetMembers("Request"));
+        CollectionAssert.AreEqual(new[] { "ignored", "kept" }, GetMembers("Again"));
+
+        string[] GetMembers(string type) => [.. Get(description, "components", "schemas", type, "properties").EnumerateObject().Select(static member => member.Name)];
+    }
+
     /// <summary>What a schema says depends on where its type is used.</summary>
     [TestMethod]
     public void Objects()

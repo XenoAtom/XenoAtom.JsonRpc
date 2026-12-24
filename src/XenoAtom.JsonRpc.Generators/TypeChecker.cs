@@ -516,10 +516,21 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     public static List<IPropertySymbol> GetAllProperties(INamedTypeSymbol type)
     {
         var result = new List<IPropertySymbol>();
+        var ignored = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         for (var current = type; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
         {
-            result.AddRange(current.GetMembers().OfType<IPropertySymbol>().Where(static property => !property.IsStatic && GetIgnoreCondition(property) != IgnoreAlways &&
-                (property.DeclaredAccessibility == Accessibility.Public || Attributes.HasJson(property, "JsonIncludeAttribute"))));
+            foreach (var property in current.GetMembers().OfType<IPropertySymbol>().Where(static property => !property.IsStatic))
+            {
+                if (GetIgnoreCondition(property) == IgnoreAlways || ignored.Contains(property))
+                {
+                    // It is the same property as the one that it overrides, so that one has no JSON either
+                    if (property.OverriddenProperty is { } overridden) ignored.Add(overridden);
+                }
+                else if (property.DeclaredAccessibility == Accessibility.Public || Attributes.HasJson(property, "JsonIncludeAttribute"))
+                {
+                    result.Add(property);
+                }
+            }
         }
 
         return result;
