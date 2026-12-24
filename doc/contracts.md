@@ -386,7 +386,7 @@ The permission belongs to the contract and not to its version. It is `sample.doo
 | Code | Problem | What to do |
 | :--- | :--- | :--- |
 | `JRPC001` | A name or a version is not valid, or the generator cannot read an attribute of your own | See [Names](#names) and [Attributes of your own](#attributes-of-your-own). The major version begins with 1, the minor version with 0. |
-| `JRPC002` | Two methods of a contract, or two contracts of a project with the same version, have the same name. For contracts, upper and lower case make no difference. | Rename one |
+| `JRPC002` | Two methods of a contract, two contracts of a project with the same version, or two schemas, have the same name. For contracts and schemas, upper and lower case make no difference. | Rename one |
 | `JRPC003` | Something is not possible in a contract, for example a property, a generic method or another return type | See [The interface](#the-interface) |
 | `JRPC004` | The last parameter is not a `CancellationToken`, or there are two | Add one at the end |
 | `JRPC005` | A type or one of its members is not allowed. The message says why. | See [Types](#types) |
@@ -397,4 +397,4 @@ The permission belongs to the contract and not to its version. It is `sample.doo
 | `JRPC010` | A `[OneWay]` method has a result | Return `Task` or `ValueTask` |
 | `JRPC011` | An interface with `[JsonRpcObject]` is not valid, or is used where it cannot be. The message says why. | See [Objects](#objects) |
 
-The codes from `JRPC101` on are about [published contracts](contract-files.md#errors-of-the-build).
+The codes `JRPC012` to `JRPC016` are about [schemas of records](schemas.md#errors-of-the-build), and those from `JRPC101` on about [published contracts](contract-files.md#errors-of-the-build).

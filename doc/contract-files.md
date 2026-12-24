@@ -8,6 +8,8 @@ You can do three things with it:
 - [Get it from a running service](#rpcdiscover).
 - [Call a contract](#call-without-the-interface) for which you have no interface.
 
+A record can have a description too, see [Schemas of records](schemas.md).
+
 ## Publish a contract
 
 ```sh
@@ -16,7 +18,7 @@ dotnet build -p:UpdateContracts=true
 
 This writes `contracts/sample.clock.openrpc.json` into the project. **Commit this file.** From then on, the contract is published, and each build compares the interface with the file. Before that, nothing is compared, and you can change everything.
 
-The command publishes the contracts of the project that is built, and not those of the projects that it references. For a solution, it publishes those of all its projects.
+The command publishes the contracts and the [schemas](schemas.md) of the project that is built, and not those of the projects that it references. For a solution, it publishes those of all its projects.
 
 ### Change a published contract
 
