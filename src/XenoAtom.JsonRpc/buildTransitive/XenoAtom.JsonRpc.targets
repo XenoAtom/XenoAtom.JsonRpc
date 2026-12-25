@@ -22,6 +22,8 @@
     - UpdateContracts: true writes the published contracts and schemas, best on the command line.
     - JsonRpcContractsFolder: the folder with the published contracts and schemas, "contracts" by default.
 
+    For descriptions of types from another project, set GenerateDocumentationFile in that project. Add JRPC017 to WarningsAsErrors to require descriptions in contracts.
+
     Targets that need the files run after WriteJsonRpcFiles and find them in @(JsonRpcGeneratedFile). The files can come from other generators too: each [assembly: JsonRpcGeneratedFile]
     is written, and only those that end with .openrpc.json and the schemas of this library are compared.
   -->
@@ -50,6 +52,37 @@
 
   <UsingTask TaskName="XenoAtom.JsonRpc.Build.WriteJsonRpcFiles" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
   <UsingTask TaskName="XenoAtom.JsonRpc.Build.FindRemovedContracts" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
+  <UsingTask TaskName="XenoAtom.JsonRpc.Build.CopyReferenceDocumentation" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
+
+  <!--
+    After reference resolution and before the SDK writes the compiler's editorconfig, give the generator the comments of compiled types.
+    Copies in obj keep a compiler from reading a file being written. Only a change of content triggers compilation.
+    Never pass .xml: Microsoft.AspNetCore.OpenApi reads every additional .xml, gets duplicate types and fails at run time.
+    A project can import these targets without the generator. In a design-time build the task itself may not be built yet.
+  -->
+  <Target Name="_AddJsonRpcReferenceDocumentation" AfterTargets="ResolveReferences">
+    <ItemGroup>
+      <_JsonRpcGenerator Include="@(Analyzer)" Condition="'%(Filename)' == 'XenoAtom.JsonRpc.Generators'" />
+      <_JsonRpcReference Include="@(ReferencePath)" Condition="'@(_JsonRpcGenerator)' != '' and '%(ReferencePath.FrameworkReferenceName)' == ''" />
+    </ItemGroup>
+    <CopyReferenceDocumentation Condition="'@(_JsonRpcReference)' != '' and Exists('$(JsonRpcBuildAssembly)')"
+                                References="@(_JsonRpcReference)"
+                                OutputFolder="$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'jsonrpc.references'))">
+      <Output TaskParameter="Files" ItemName="_JsonRpcReferenceDocumentation" />
+    </CopyReferenceDocumentation>
+    <ItemGroup Condition="'@(_JsonRpcReferenceDocumentation)' != ''">
+      <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="JsonRpcReference" />
+      <AdditionalFiles Include="@(_JsonRpcReferenceDocumentation)" />
+      <FileWrites Include="@(_JsonRpcReferenceDocumentation)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- A design-time compile does not save FileWrites for the next clean. -->
+  <Target Name="_CleanJsonRpcReferenceDocumentation" BeforeTargets="CoreClean" Condition="'$(IntermediateOutputPath)' != ''">
+    <ItemGroup>
+      <Clean Include="$(IntermediateOutputPath)jsonrpc.references\*.xmldoc" />
+    </ItemGroup>
+  </Target>
 
   <!-- Here and not above, because the path of obj is not complete where NuGet imports this file. -->
   <Target Name="_PrepareJsonRpcFiles">

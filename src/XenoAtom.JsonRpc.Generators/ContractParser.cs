@@ -92,12 +92,12 @@ internal sealed class ContractParser
             Minor = _minor,
             MaxAttachments = _maxAttachments,
             JsonContext = context,
-            Documentation = Documentation.Of(_contract, _cancellationToken).Summary,
+            Documentation = _diagnostics.CheckDescription(Documentation.Of(_contract, _cancellationToken).Summary, _contract, _contract.Name, "<summary>"),
             Methods = methods.ToEquatableArray(),
             Objects = objects.ToEquatableArray(),
             Types = _types.GetDefinitions(allMethods.SelectMany(static method => method.Parameters).Select(static parameter => parameter.Type), allMethods.Select(static method => method.Result).OfType<TypeReference>()),
         };
-        return new ContractResult(contract, default);
+        return new ContractResult(contract, default, _diagnostics.GetMissingDescriptions());
     }
 
     private void ReportContract(string reason) => _diagnostics.Report(Diagnostics.InvalidContract, _contract, _contract.Name, reason);
@@ -184,10 +184,12 @@ internal sealed class ContractParser
             IsOneWay = isOneWay,
             IsIdempotent = Attributes.FindAll(method, "IdempotentAttribute").Any(),
             Deadline = ParseDeadline(method),
-            Documentation = documentation.Summary,
-            ResultDocumentation = documentation.Returns,
+            Documentation = Describe(documentation.Summary, method, "<summary>"),
+            ResultDocumentation = result is null ? documentation.Returns : Describe(documentation.Returns, method, "<returns>"),
         };
     }
+
+    private Description Describe(Description description, IMethodSymbol method, string element) => _diagnostics.CheckDescription(description, method, $"{method.ContainingType.Name}.{method.Name}", element);
 
     /// <summary>Remembers an object with a connection of its own, which a method returns.</summary>
     private TypeReference AddObject(INamedTypeSymbol type, IMethodSymbol method)
@@ -236,7 +238,7 @@ internal sealed class ContractParser
 
             var defaultValue = parameter.HasExplicitDefaultValue ? Literals.GetDefault(parameter, type) : null;
             if (type.Shape == TypeShape.Enum && defaultValue is { Json: null }) Report(parameter, "the enum does not have its default value, so JSON has no text for it");
-            result.Add(new ParameterModel(parameter.Name, type, defaultValue, documentation.GetParameter(parameter.Name)));
+            result.Add(new ParameterModel(parameter.Name, type, defaultValue, Describe(documentation.GetParameter(parameter.Name), method, $"<param name=\"{parameter.Name}\">")));
         }
 
         return result;

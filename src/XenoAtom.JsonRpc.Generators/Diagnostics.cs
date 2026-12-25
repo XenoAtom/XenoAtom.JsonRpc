@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace XenoAtom.JsonRpc.Generators;
 
 /// <summary>
-/// The errors of the generator.
+/// The errors and messages of the generator.
 /// </summary>
 internal static class Diagnostics
 {
@@ -40,11 +40,16 @@ internal static class Diagnostics
     public static readonly DiagnosticDescriptor InvalidDefault = Error("JRPC015", "Invalid default value", "The default value of '{0}' is invalid: {1}");
     public static readonly DiagnosticDescriptor InvalidLimit = Error("JRPC016", "Invalid limit, keyword or replacement", "[{0}] is invalid on '{1}': {2}");
 
-    private static DiagnosticDescriptor Error(string id, string title, string message) => new(id, title, message, "XenoAtom.JsonRpc", DiagnosticSeverity.Error, isEnabledByDefault: true);
+    /// <summary>Not a warning: a build that treats warnings as errors must not fail with a new version of this library. A project can make it one.</summary>
+    public static readonly DiagnosticDescriptor MissingContractDescription = new("JRPC017", "Missing description in a contract", "'{0}' needs a {1} for the description of the contract{2}", Category, DiagnosticSeverity.Info, isEnabledByDefault: true);
+
+    private const string Category = "XenoAtom.JsonRpc";
+
+    private static DiagnosticDescriptor Error(string id, string title, string message) => new(id, title, message, Category, DiagnosticSeverity.Error, isEnabledByDefault: true);
 }
 
 /// <summary>
-/// An error that compares by value.
+/// An error or a message that compares by value.
 /// </summary>
 internal sealed record DiagnosticModel(DiagnosticDescriptor Descriptor, LocationModel? Location, EquatableArray<string> Arguments)
 {
@@ -63,11 +68,12 @@ internal sealed record LocationModel(string Path, TextSpan Span, LinePositionSpa
 }
 
 /// <summary>
-/// Collects the errors of one contract or schema.
+/// Collects the errors and the missing descriptions of one contract or schema.
 /// </summary>
 internal sealed class DiagnosticBag
 {
     private readonly List<DiagnosticModel> _items = [];
+    private readonly List<MissingDescription> _missingDescriptions = [];
 
     public int Count => _items.Count;
 
@@ -77,8 +83,25 @@ internal sealed class DiagnosticBag
     public void Report(DiagnosticDescriptor descriptor, ISymbol? symbol, params string[] arguments) =>
         Report(descriptor, symbol?.Locations.FirstOrDefault(static location => location.IsInSource), arguments);
 
-    public void Report(DiagnosticDescriptor descriptor, Location? location, params string[] arguments) =>
-        _items.Add(new DiagnosticModel(descriptor, LocationModel.From(location ?? Fallback), new EquatableArray<string>(arguments)));
+    public void Report(DiagnosticDescriptor descriptor, Location? location, params string[] arguments) => _items.Add(Create(descriptor, location, arguments));
+
+    private DiagnosticModel Create(DiagnosticDescriptor descriptor, Location? location, params string[] arguments) =>
+        new(descriptor, LocationModel.From(location ?? Fallback), new EquatableArray<string>(arguments));
+
+    /// <summary>Remembers that something has no description in the source. This is no error.</summary>
+    /// <param name="description">Its description.</param>
+    /// <param name="symbol">What it describes.</param>
+    /// <param name="name">The name of the symbol that needs the element.</param>
+    /// <param name="element">The element that is missing.</param>
+    /// <returns>The same description.</returns>
+    public Description CheckDescription(Description description, ISymbol symbol, string name, string element)
+    {
+        if (description.Text.Length > 0) return description;
+        var location = symbol.Locations.FirstOrDefault(static location => location.IsInSource);
+        var place = location is null ? $": it is in '{symbol.ContainingAssembly?.Name}', whose project must also set GenerateDocumentationFile" : "";
+        _missingDescriptions.Add(new MissingDescription(Create(Diagnostics.MissingContractDescription, location, name, element, place), description.Sources));
+        return description;
+    }
 
     /// <summary>Reads an argument of the constructor by the name of its parameter. It is an error when the constructor does not have the parameter.</summary>
     public object? ReadArgument(AttributeData attribute, string parameter, ISymbol owner)
@@ -88,4 +111,6 @@ internal sealed class DiagnosticBag
     }
 
     public EquatableArray<DiagnosticModel> ToArray() => _items.ToEquatableArray();
+
+    public EquatableArray<MissingDescription> GetMissingDescriptions() => _missingDescriptions.ToEquatableArray();
 }

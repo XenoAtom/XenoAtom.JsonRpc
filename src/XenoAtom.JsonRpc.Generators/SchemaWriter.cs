@@ -103,7 +103,7 @@ internal static class SchemaWriter
         if (node.CanBeNull) json.Write(null, "null"); // Draft 7 refuses what is not in the list, whatever the type says
         json.EndArray();
         json.StartObject(EnumDescriptions);
-        foreach (var value in node.Values) json.Write(value.JsonName, Literals.ToJson(value.Documentation));
+        foreach (var value in node.Values) json.Write(value.JsonName, Literals.ToJson(value.Documentation.Text));
         json.EndObject();
     }
 

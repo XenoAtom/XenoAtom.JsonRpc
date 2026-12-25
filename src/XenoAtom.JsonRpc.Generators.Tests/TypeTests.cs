@@ -4,6 +4,7 @@
 
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
 
 namespace XenoAtom.JsonRpc.Generators.Tests;
 
@@ -260,7 +261,7 @@ public sealed class TypeTests
         var source = Contract($$"""public sealed class Request { {{property}} }""");
         GeneratorHost.GenerateValid(GeneratorHost.Compile(source));
 
-        var diagnostics = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics;
+        var diagnostics = GetErrorsWithOldJson(source);
 
         CollectionAssert.AreEqual(isError ? new[] { "JRPC005" } : [], diagnostics.Select(static diagnostic => diagnostic.Id).ToArray(), string.Join("\n", diagnostics));
         if (isError) Assert.Contains("use set, or a constructor parameter with a default value", diagnostics[0].GetMessage());
@@ -271,8 +272,11 @@ public sealed class TypeTests
     {
         var source = Contract("public sealed record Request(int Size = 5) { public int Size { get; init; } = Size; }");
 
-        Assert.IsEmpty(GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics);
+        Assert.IsEmpty(GetErrorsWithOldJson(source));
     }
+
+    private static Diagnostic[] GetErrorsWithOldJson(string source) =>
+        [.. GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics.Where(static diagnostic => diagnostic.Severity >= DiagnosticSeverity.Warning)];
 
     [TestMethod]
     [DataRow("[JsonDerivedType(typeof(Text), \"text\")] public class {|JRPC005:Part|}; public sealed class Text : Part;", "must be abstract")]

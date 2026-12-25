@@ -1,6 +1,6 @@
 # Contract files
 
-The generator writes a description of each contract: an [OpenRPC 1.4](https://spec.open-rpc.org/) document in JSON, with a JSON Schema (draft 7) for each type. The text comes from the XML documentation of the interface.
+The generator writes a description of each contract: an [OpenRPC 1.4](https://spec.open-rpc.org/) document in JSON, with a JSON Schema (draft 7) for each type. The [descriptions](#descriptions) come from the XML comments on the interface and its types.
 
 You can do three things with it:
 
@@ -127,6 +127,22 @@ OpenRPC has no words for some things. They are in members that begin with `x-`:
 | `x-flags` | Schema | The names of an enum with `[Flags]` |
 | `x-enum-descriptions` | Schema | The documentation of the values of an enum |
 | `x-omitted` | Schema | The members that an answer leaves out for some values |
+
+### Descriptions
+
+Write a `<summary>` for each interface, method, type, property and enum value. Use `<param>` for method parameters other than the cancellation token and `<returns>` for a result. For a positional record, the generator looks for a property summary first, then a `<param>` on the record and finally one on the record that declares the property.
+
+For types from another project or package, the build reads the XML file beside the assembly. Set this property in the project that defines the types:
+
+```xml
+<GenerateDocumentationFile>true</GenerateDocumentationFile>
+```
+
+`JRPC017` reports missing descriptions as information, not warnings: an IDE shows it, but `dotnet build` does not print it. It skips enums in `System` namespaces, such as `DayOfWeek`. To require descriptions, add this to the contract project:
+
+```xml
+<WarningsAsErrors>$(WarningsAsErrors);JRPC017</WarningsAsErrors>
+```
 
 ## rpc.discover
 

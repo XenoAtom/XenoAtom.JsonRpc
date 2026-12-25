@@ -28,27 +28,53 @@ public sealed class IncrementalTests
         {
             /// <summary>Gets the state.</summary>
             /// <param name="kind">The kind.</param>
+            /// <returns>The state.</returns>
             Task<ClockState> GetStateAsync(Kind kind = Kind.Two, CancellationToken cancellationToken = default);
+            /// <summary>Sets it.</summary>
+            /// <param name="states">The states.</param>
+            /// <param name="file">The file.</param>
+            /// <param name="shape">The shape.</param>
+            /// <param name="bytes">The bytes.</param>
+            /// <param name="kinds">The kinds.</param>
             [JsonRpcPermission("set"), Deadline(2.5)]
             Task SetAsync(List<ClockState?> states, Fd file, Shape shape, ReadOnlyMemory<byte> bytes, ReadOnlyMemory<Kind> kinds, CancellationToken cancellationToken);
+            /// <summary>Opens the alarm.</summary>
+            /// <returns>The alarm.</returns>
             Task<IAlarm?> OpenAlarmAsync(CancellationToken cancellationToken);
         }
         """;
 
     private const string Types = """
         /// <summary>The state.</summary>
+        /// <param name="Now">The time.</param>
+        /// <param name="Size">The size.</param>
+        /// <param name="Numbers">The numbers.</param>
         public sealed record ClockState(DateTimeOffset Now, int Size = 5, ReadOnlyMemory<int>? Numbers = null)
         {
+            /// <summary>The text.</summary>
             public string Text { get; set; } = Create();
             private static string Create()
             {
                 return "a";
             }
         }
-        public enum Kind { One, Two }
+        /// <summary>The kind.</summary>
+        public enum Kind { /** <summary>1.</summary> */ One, /** <summary>2.</summary> */ Two }
+        /// <summary>A shape.</summary>
         [JsonDerivedType(typeof(Circle), "circle")] public abstract record Shape;
+        /// <summary>A circle.</summary>
+        /// <param name="Radius">The radius.</param>
+        /// <param name="Size">The name of the radius after an edit.</param>
         public sealed record Circle(double Radius) : Shape;
-        [JsonRpcObject] public interface IAlarm : IAsyncDisposable { [OneWay] Task RingAsync(int seconds, CancellationToken cancellationToken); }
+        /// <summary>An alarm.</summary>
+        [JsonRpcObject] public interface IAlarm : IAsyncDisposable
+        {
+            /// <summary>Rings.</summary>
+            /// <param name="seconds">How long.</param>
+            /// <param name="minutes">The name of the time after an edit.</param>
+            [OneWay] Task RingAsync(int seconds, CancellationToken cancellationToken);
+        }
+        /// <summary>A file.</summary>
         public sealed class Fd : IDisposable { public void Dispose() { } }
         public sealed class FdConverter : JsonConverter<Fd>
         {
@@ -96,13 +122,14 @@ public sealed class IncrementalTests
 
     private const string Other = "public class Other { public int Method() { return 1; } }";
 
-    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.NameStep, JsonRpcGenerator.DiagnosticStep, JsonRpcGenerator.AttributeStep, JsonRpcGenerator.SchemaResultStep, JsonRpcGenerator.SchemaStep, JsonRpcGenerator.SchemaNameStep];
+    private static readonly string[] s_steps = [JsonRpcGenerator.ResultStep, JsonRpcGenerator.DescriptionSourceStep, JsonRpcGenerator.DescriptionStep, JsonRpcGenerator.ContractStep, JsonRpcGenerator.NameStep, JsonRpcGenerator.DiagnosticStep, JsonRpcGenerator.AttributeStep, JsonRpcGenerator.SchemaResultStep, JsonRpcGenerator.SchemaStep, JsonRpcGenerator.SchemaNameStep];
 
     /// <summary>Runs the generator before and after an edit in the file with a text.</summary>
-    private static (GeneratorRunResult Before, GeneratorRunResult After) Edit(string[] sources, string text, string replacement)
+    private static (GeneratorRunResult Before, GeneratorRunResult After) Edit(string[] sources, string text, string replacement) => Edit(GeneratorHost.Compile(sources), [], text, replacement);
+
+    private static (GeneratorRunResult Before, GeneratorRunResult After) Edit(CSharpCompilation compilation, DocumentationFile[] files, string text, string replacement)
     {
-        var compilation = GeneratorHost.Compile(sources);
-        var driver = GeneratorHost.CreateDriver().RunGenerators(compilation);
+        var driver = GeneratorHost.CreateDriver(files).RunGenerators(compilation);
         var tree = compilation.SyntaxTrees.Single(tree => tree.ToString().Contains(text, StringComparison.Ordinal));
         var edited = compilation.ReplaceSyntaxTree(tree, GeneratorHost.Parse(tree.ToString().Replace(text, replacement), tree.FilePath));
         return (driver.GetRunResult().Results[0], driver.RunGenerators(edited).GetRunResult().Results[0]);
@@ -120,6 +147,11 @@ public sealed class IncrementalTests
             Assert.HasCount(GetReasons(before, step).Count(), reasons);
         }
 
+        AssertNothingWritten(before, after);
+    }
+
+    private static void AssertNothingWritten(GeneratorRunResult before, GeneratorRunResult after)
+    {
         // Cached: not even the function that writes the file has run
         var outputs = after.TrackedOutputSteps.SelectMany(static step => step.Value).SelectMany(static run => run.Outputs).Select(static output => output.Reason).ToArray();
         Assert.IsNotEmpty(outputs);
@@ -143,6 +175,104 @@ public sealed class IncrementalTests
         Assert.HasCount(2, before.GeneratedSources);
         Assert.IsEmpty(before.Diagnostics);
         AssertNothingChanged(before, after);
+    }
+
+    /// <summary>A contract with types of a library, whose descriptions are in the documentation file of the library.</summary>
+    private const string FarContract = """
+        public static class FarBefore
+        {
+            public static int Method() => 1;
+        }
+
+        /// <summary>A contract.</summary>
+        [JsonRpcContract("far", 1, Json = typeof(FarJson))]
+        public interface IFar
+        {
+            /// <summary>Gets it.</summary>
+            /// <returns>What it is.</returns>
+            Task<FarState> GetAsync(CancellationToken cancellationToken);
+        }
+        [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+        [JsonSerializable(typeof(FarState))]
+        public sealed partial class FarJson : JsonSerializerContext;
+        """;
+
+    private const string FarDocumentation = """
+        <doc><members>
+        <member name="T:FarState"><summary>The state.</summary><remarks>A remark.</remarks></member>
+        <member name="P:FarState.Size"><summary>The size.</summary></member>
+        <member name="T:Unused"><summary>Another type.</summary></member>
+        </members></doc>
+        """;
+
+    private static readonly MetadataReference s_far = GeneratorHost.CompileLibrary("public sealed record FarState(int Size); public sealed class Unused;");
+
+    [TestMethod]
+    [DataRow("return 1;", "return 2;", true, DisplayName = "In an unrelated file")]
+    [DataRow("Method() => 1;", "Method() => 1 + 1; // Moves the contract", false, DisplayName = "Before the contract in its file")]
+    public void EditDoesNotReadTheDocumentationAgain(string text, string replacement, bool isUnrelated)
+    {
+        var file = new DocumentationFile("Library", FarDocumentation);
+
+        var (before, after) = Edit(GeneratorHost.Compile(FarContract, Other).AddReferences(s_far), [file], text, replacement);
+
+        Assert.IsEmpty(before.Diagnostics);
+        Assert.Contains("The size.", before.GeneratedSources.Single().SourceText.ToString());
+        // A build says where a type without a description is used, and this place can move. The contract stays the same.
+        if (isUnrelated) AssertNothingChanged(before, after);
+        else AssertNothingWritten(before, after);
+        Assert.AreEqual(IncrementalStepRunReason.Cached, GetReasons(after, JsonRpcGenerator.DescriptionSourceStep).Single());
+        Assert.AreEqual(IncrementalStepRunReason.Cached, GetReasons(after, JsonRpcGenerator.DescriptionStep).Single());
+        Assert.AreEqual(1, file.Reads);
+    }
+
+    [TestMethod]
+    public void UsingAnotherReferenceDoesNotReadTheFirstOneAgain()
+    {
+        var file = new DocumentationFile("Library", FarDocumentation);
+        var source = FarContract.Replace("[JsonSerializable(typeof(FarState))]", "[JsonSerializable(typeof(FarState)), JsonSerializable(typeof(JsonRpcFraming))]");
+        var (before, after) = Edit(GeneratorHost.Compile(source).AddReferences(s_far), [file], "GetAsync(CancellationToken", "GetAsync(JsonRpcFraming framing, CancellationToken");
+
+        Assert.Contains("The size.", before.GeneratedSources.Single().SourceText.ToString());
+        Assert.Contains("JsonRpcFraming", after.GeneratedSources.Single().SourceText.ToString());
+        Assert.AreEqual(IncrementalStepRunReason.Modified, GetReasons(after, JsonRpcGenerator.DescriptionSourceStep).Single());
+        Assert.AreEqual(1, file.Reads);
+    }
+
+    /// <summary>The build of a referenced project writes its documentation file again.</summary>
+    [TestMethod]
+    [DataRow("Another type.", "A type.", false, DisplayName = "A type that the contract does not have")]
+    [DataRow("A remark.", "Remark.", false, DisplayName = "Something that is not in the document")]
+    [DataRow("The size.", "The new size.", true, DisplayName = "A type of the contract")]
+    public void ChangeOfADocumentationFile(string text, string replacement, bool isUsed)
+    {
+        var file = new DocumentationFile("Library", FarDocumentation);
+        var driver = GeneratorHost.CreateDriver(file).RunGenerators(GeneratorHost.Compile(FarContract).AddReferences(s_far));
+        var before = driver.GetRunResult().Results[0];
+
+        driver = driver.ReplaceAdditionalText(file, new DocumentationFile("Library", FarDocumentation.Replace(text, replacement))).RunGenerators(GeneratorHost.Compile(FarContract).AddReferences(s_far));
+
+        var after = driver.GetRunResult().Results[0];
+        Assert.AreEqual(isUsed, GetReasons(after, JsonRpcGenerator.ContractStep).Single() == IncrementalStepRunReason.Modified);
+        if (isUsed) Assert.Contains(replacement, after.GeneratedSources.Single().SourceText.ToString());
+        else Assert.AreSame(before.GeneratedSources.Single().SourceText, after.GeneratedSources.Single().SourceText);
+    }
+
+    /// <summary>The message about a missing description moves with its contract. Its place is no part of the contract.</summary>
+    [TestMethod]
+    public void MissingDescriptionMovesWithItsText()
+    {
+        var sources = new[] { Contract.Replace("/// <summary>Sets it.</summary>", ""), Types, Context, Other };
+        var (before, after) = Edit(sources, "Method() => 1;", "Method() =>\n1;");
+
+        Assert.AreEqual("JRPC017", before.Diagnostics.Single().Id);
+        Assert.AreEqual(GetLine(before) + 1, GetLine(after));
+        Assert.AreSame(before.GeneratedSources.Single().SourceText, after.GeneratedSources.Single().SourceText);
+
+        (before, after) = Edit(sources, "return 1;", "return 2;");
+        AssertNothingChanged(before, after);
+
+        static int GetLine(GeneratorRunResult result) => result.Diagnostics.Single().Location.GetLineSpan().StartLinePosition.Line;
     }
 
     [TestMethod]
@@ -172,7 +302,7 @@ public sealed class IncrementalTests
     [TestMethod]
     public void SecondContractWithTheSameName()
     {
-        const string second = "[JsonRpcContract(\"sample.clock\", 1)] public interface ISecond { }";
+        const string second = "/** <summary>A.</summary> */ [JsonRpcContract(\"sample.clock\", 1)] public interface ISecond { }";
         var (before, after) = Edit([Contract, Types, Context, second], "public interface ISecond", "\n\npublic interface ISecond");
         Assert.IsEmpty(before.GeneratedSources);
         Assert.IsEmpty(after.GeneratedSources);
@@ -189,7 +319,7 @@ public sealed class IncrementalTests
     [DataRow("int Size = 5", "int Size = 6")]
     [DataRow("public string Text", "public string? Text")]
     [DataRow("<summary>The state.</summary>", "<summary>The state of a clock.</summary>")]
-    [DataRow("enum Kind { One, Two }", "enum Kind { One, Two, Three }")]
+    [DataRow("Two }", "Two, /** <summary>3.</summary> */ Three }")]
     [DataRow("Circle(double Radius)", "Circle(double Size)")]
     [DataRow("typeof(Circle), \"circle\"", "typeof(Circle), \"round\"")]
     [DataRow("FdConverter", "OtherConverter")]
@@ -263,7 +393,9 @@ public sealed class IncrementalTests
     [TestMethod]
     public void ModelsHoldNothingOfTheCompiler()
     {
-        var result = GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.Compile(Contract, Types, Context + "[JsonRpcContract(\"\", 1)] public interface IBroken { }", OwnAttributes, Settings, s_settingsContext, "[JsonRpcSchema(\"\")] public sealed record Broken;")).GetRunResult().Results[0];
+        var compilation = GeneratorHost.Compile(Contract, Types, Context + "[JsonRpcContract(\"\", 1)] public interface IBroken { }", OwnAttributes, Settings, s_settingsContext, "[JsonRpcSchema(\"\")] public sealed record Broken;", FarContract.Replace("<returns>What it is.</returns>", "")).AddReferences(s_far);
+        var result = GeneratorHost.CreateDriver(new DocumentationFile("Library", FarDocumentation)).RunGenerators(compilation).GetRunResult().Results[0];
+        Assert.Contains("JRPC017", result.Diagnostics.Select(static diagnostic => diagnostic.Id));
 
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
         foreach (var step in s_steps)

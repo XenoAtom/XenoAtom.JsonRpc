@@ -160,28 +160,39 @@ public sealed class SchemaDiagnosticTests
         Assert.Contains("only a contract", message);
     }
 
-    /// <summary>The comments and the initial values of a compiled type are gone, also when the other project is open in an IDE, which gives its source.</summary>
+    /// <summary>A schema rejects types of another project before looking for their descriptions, even with its source or documentation file.</summary>
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public void TypesOfAnotherProject(bool isSource)
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    public void TypesOfAnotherProject(bool isSource, bool hasDocumentation)
     {
         const string library = """
             /** <summary>A.</summary> */ public enum Far { /** <summary>1.</summary> */ One }
+            public enum FarBare { One }
             /** <summary>A.</summary> */ public sealed record FarPart { /** <summary>1.</summary> */ public int X { get; init; } = 5; }
             public abstract record FarBase { /** <summary>1.</summary> */ public int Y { get; init; } = 5; }
             """;
-        var reference = isSource ? GeneratorHost.Compile(library).WithAssemblyName("Library").ToMetadataReference() : GeneratorHost.CompileLibrary(library);
-        GeneratorHost.ExpectErrors([reference], """
+        var compiled = GeneratorHost.CompileLibrary(library, out var documentation);
+        Assert.Contains("F:Far.One", documentation);
+        var reference = isSource ? GeneratorHost.Compile(library).WithAssemblyName("Library").ToMetadataReference() : compiled;
+        var file = new DocumentationFile("Library", documentation);
+        var messages = GeneratorHost.ExpectErrors([reference], hasDocumentation ? [file] : [], """
             /// <summary>A.</summary>
             [JsonRpcSchema("test", Json = typeof(SettingsJson))]
             public sealed record Settings
             {
                 /** <summary>X.</summary> */ public Far {|JRPC014:Far|} { get; init; }
+                /** <summary>X.</summary> */ public Far? {|JRPC014:Optional|} { get; init; }
+                /** <summary>X.</summary> */ public List<Far> {|JRPC014:Items|} { get; init; } = [];
+                /** <summary>X.</summary> */ public Far[] {|JRPC014:Values|} { get; init; } = [];
+                /** <summary>X.</summary> */ public FarBare {|JRPC014:Bare|} { get; init; }
                 /** <summary>X.</summary> */ public Dictionary<string, FarPart> {|JRPC014:Parts|} { get; init; } = [];
             }
             /** <summary>A.</summary> */ [JsonRpcSchema("test2", Json = typeof(SettingsJson))] public sealed record {|JRPC014:Derived|} : FarBase;
             """, SchemaTests.Context().Replace("[JsonSerializable", "[JsonSerializable(typeof(Derived)), JsonSerializable"));
+        foreach (var message in messages) Assert.Contains("it must be in this project", message);
+        Assert.AreEqual(0, file.Reads);
     }
 
     [TestMethod]

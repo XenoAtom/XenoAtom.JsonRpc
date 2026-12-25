@@ -36,8 +36,8 @@ internal sealed record ContractModel
     /// <summary>The <c>JsonSerializerContext</c> in C#, with <c>global::</c>, or null when no type needs one.</summary>
     public string? JsonContext { get; init; }
 
-    /// <summary>The text of its <c>summary</c>, or an empty text.</summary>
-    public string Documentation { get; init; } = "";
+    /// <summary>The text of its <c>summary</c>.</summary>
+    public Description Documentation { get; init; } = "";
 
     /// <summary>The methods, in the order of the interface.</summary>
     public EquatableArray<MethodModel> Methods { get; init; }
@@ -47,6 +47,45 @@ internal sealed record ContractModel
 
     /// <summary>The enums, objects and attachments that all methods use, also inside of other types, sorted by <see cref="TypeDefinition.Code"/>.</summary>
     public EquatableArray<TypeDefinition> Types { get; init; }
+
+    /// <summary>Gets the places in documentation files of references that this contract needs.</summary>
+    public EquatableArray<DescriptionSource> GetDescriptionSources()
+    {
+        var sources = new List<DescriptionSource>();
+        ReplaceDescriptions(description =>
+        {
+            sources.AddRange(description.Sources);
+            return description;
+        });
+        return sources.ToEquatableArray();
+    }
+
+    /// <summary>Takes the descriptions that are only in documentation files of references.</summary>
+    public ContractModel FillDescriptions(IReadOnlyDictionary<DescriptionSource, string> texts) =>
+        texts.Count == 0 ? this : ReplaceDescriptions(description => description.Fill(texts));
+
+    private ContractModel ReplaceDescriptions(Func<Description, Description> replace)
+    {
+        return this with
+        {
+            Documentation = replace(Documentation),
+            Methods = ReplaceMethods(Methods),
+            Objects = Objects.Select(item => item with { Methods = ReplaceMethods(item.Methods) }).ToEquatableArray(),
+            Types = Types.Select(type => type with
+            {
+                Documentation = replace(type.Documentation),
+                Properties = type.Properties.Select(property => property with { Documentation = replace(property.Documentation) }).ToEquatableArray(),
+                Values = type.Values.Select(value => value with { Documentation = replace(value.Documentation) }).ToEquatableArray(),
+            }).ToEquatableArray(),
+        };
+
+        EquatableArray<MethodModel> ReplaceMethods(EquatableArray<MethodModel> methods) => methods.Select(method => method with
+        {
+            Documentation = replace(method.Documentation),
+            ResultDocumentation = replace(method.ResultDocumentation),
+            Parameters = method.Parameters.Select(parameter => parameter with { Documentation = replace(parameter.Documentation) }).ToEquatableArray(),
+        }).ToEquatableArray();
+    }
 }
 
 /// <summary>
@@ -95,10 +134,10 @@ internal sealed record MethodModel
     /// <summary>The time in seconds, or null for the one of the connection.</summary>
     public double? Deadline { get; init; }
 
-    public string Documentation { get; init; } = "";
+    public Description Documentation { get; init; } = "";
 
     /// <summary>The text of <c>returns</c>.</summary>
-    public string ResultDocumentation { get; init; } = "";
+    public Description ResultDocumentation { get; init; } = "";
 }
 
 /// <param name="Name">The full name, for example <c>sample.clock/set</c>.</param>
@@ -113,7 +152,7 @@ internal sealed record ArgumentModel(string Name, string Json);
 /// <param name="Type">The type.</param>
 /// <param name="Default">The default value, which makes the parameter optional.</param>
 /// <param name="Documentation">The text of its <c>param</c>.</param>
-internal sealed record ParameterModel(string Name, TypeReference Type, DefaultValue? Default, string Documentation);
+internal sealed record ParameterModel(string Name, TypeReference Type, DefaultValue? Default, Description Documentation);
 
 /// <param name="Code">The value in C#.</param>
 /// <param name="Json">The value in JSON, or null for NaN and infinity, which JSON does not have.</param>
@@ -200,7 +239,7 @@ internal sealed record TypeDefinition
     /// <summary>Whether parameters contain the type, results, or both.</summary>
     public TypeUsage Usage { get; init; }
 
-    public string Documentation { get; init; } = "";
+    public Description Documentation { get; init; } = "";
 
     /// <summary>The members of an object, those of its base classes too.</summary>
     public EquatableArray<PropertyModel> Properties { get; init; }
@@ -245,10 +284,10 @@ internal sealed record PropertyModel
     /// <summary>The default value of its constructor parameter in JSON, or null when it has none or JSON has no text for it.</summary>
     public string? DefaultJson { get; init; }
 
-    public string Documentation { get; init; } = "";
+    public Description Documentation { get; init; } = "";
 }
 
-internal sealed record EnumValueModel(string Name, string JsonName, string Documentation);
+internal sealed record EnumValueModel(string Name, string JsonName, Description Documentation);
 
 /// <param name="Code">The <see cref="TypeDefinition.Code"/> of the type.</param>
 /// <param name="DiscriminatorJson">The value of the discriminator in JSON: a text or a number.</param>
@@ -257,7 +296,10 @@ internal sealed record DerivedTypeModel(string Code, string DiscriminatorJson);
 /// <summary>
 /// What the generator found in an interface: a contract, or errors.
 /// </summary>
-internal sealed record ContractResult(ContractModel? Contract, EquatableArray<DiagnosticModel> Diagnostics);
+/// <param name="Contract">The contract, or null when it has errors.</param>
+/// <param name="Diagnostics">The errors.</param>
+/// <param name="MissingDescriptions">What has no description in the source of the project.</param>
+internal sealed record ContractResult(ContractModel? Contract, EquatableArray<DiagnosticModel> Diagnostics, EquatableArray<MissingDescription> MissingDescriptions = default);
 
 /// <summary>
 /// The schema of a class with a <c>[JsonRpcSchema]</c>. It holds the finished document, because its size is checked before.

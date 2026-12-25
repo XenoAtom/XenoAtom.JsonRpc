@@ -36,7 +36,7 @@ try
 
     if (!new PackPart(root, frameworks).Execute()) return 1;
 
-    Part[] parts = [new ServicePart(root, frameworks), new SchemaPart(root, frameworks), new RemovedContractPart(root, frameworks), new WebPart(root, frameworks), new ReferencePart(root, frameworks)];
+    Part[] parts = [new ServicePart(root, frameworks), new SchemaPart(root, frameworks), new RemovedContractPart(root, frameworks), new WebPart(root, frameworks), new ReferencePart(root, frameworks), new DescriptionPart(root, frameworks)];
     var results = await Task.WhenAll(parts.Select(static part => Task.Factory.StartNew(part.Execute, TaskCreationOptions.LongRunning)));
     var hasPassed = results.All(static result => result);
     Console.WriteLine($"{(hasPassed ? "Passed" : "FAILED")} in {watch.Elapsed.TotalSeconds:0} s");
@@ -84,7 +84,11 @@ internal sealed class ServicePart(string root, string[] frameworks) : Part(root,
 
         Step("Design-time build");
         Build(true, "-p:DesignTimeBuild=true", "-p:SkipCompilerExecution=true", "-p:ProvideCommandLineArgs=true", "-p:TargetFramework=" + Frameworks[0], "-t:Compile");
-        Check(Outputs().All(static path => !File.Exists(path)), "a design-time build writes nothing");
+        Check(Outputs().All(static path => !File.Exists(path)), "a design-time build writes no contracts");
+        var copy = Path.Combine(Project, "obj", "Release", Frameworks[0], "jsonrpc.references", "XenoAtom.JsonRpc.xmldoc");
+        Check(File.Exists(copy), "the compiler has the reference documentation");
+        Build(true, "-t:Clean");
+        Check(!File.Exists(copy), "clean removes even a design-time copy");
 
         Step("First build");
         Build(true);
@@ -93,7 +97,7 @@ internal sealed class ServicePart(string root, string[] frameworks) : Part(root,
 
         Step("Second build");
         var times = GetTimes();
-        Check(times.Length == 2 * Frameworks.Length, "there are stamps");
+        Check(times.Count(static item => Path.GetFileName(item.Item1) == "jsonrpc.stamp") == Frameworks.Length, "there are stamps");
         Build(true);
         Check(times.SequenceEqual(GetTimes()), "it does nothing");
 
@@ -298,6 +302,125 @@ internal sealed class ReferencePart(string root, string[] frameworks) : Part(roo
     }
 }
 
+internal sealed class DescriptionPart(string root, string[] frameworks) : Part(root, frameworks, "Types of references")
+{
+    private const string Library = """
+        namespace NAME;
+
+        /// <summary>The NAME state.</summary>
+        /// <param name="Size">The NAME size.</param>
+        public sealed record State(int Size)
+        {
+            /// <summary>The NAME kind.</summary>
+            public Kind Kind { get; set; } = Create();
+
+            private static Kind Create() => Kind.One;
+        }
+
+        /// <summary>The kinds of NAME.</summary>
+        public enum Kind
+        {
+            /// <summary>The first NAME.</summary>
+            One,
+        }
+        """;
+
+    private const string Service = """
+        using System.Text.Json.Serialization;
+        using XenoAtom.JsonRpc;
+
+        /// <summary>A clock.</summary>
+        [JsonRpcContract("sample.clock", 1, Json = typeof(ClockJson))]
+        public interface IClock
+        {
+            /// <summary>Gets the first state.</summary>
+            /// <returns>The first state.</returns>
+            Task<Near.State> GetNearAsync(CancellationToken cancellationToken);
+
+            /// <summary>Gets the second state.</summary>
+            /// <param name="framing">How messages end.</param>
+            /// <returns>The second state.</returns>
+            Task<Far.State> GetFarAsync(JsonRpcFraming framing, CancellationToken cancellationToken);
+        }
+
+        [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+        [JsonSerializable(typeof(JsonRpcFraming))]
+        [JsonSerializable(typeof(Near.State), TypeInfoPropertyName = "NearState"), JsonSerializable(typeof(Far.State), TypeInfoPropertyName = "FarState")]
+        [JsonSerializable(typeof(Near.Kind), TypeInfoPropertyName = "NearKind"), JsonSerializable(typeof(Far.Kind), TypeInfoPropertyName = "FarKind")]
+        public sealed partial class ClockJson : JsonSerializerContext;
+        """;
+
+    private const string DescriptionsAreErrors = "-p:WarningsAsErrors=JRPC017";
+
+    protected override void Run()
+    {
+        // My Service references the project Near and the package Far.
+        var near = AddLibrary("Near");
+        RunIn(AddLibrary("Far"), ["pack", "-c", "Release", "-o", Path.Combine(Root, "packages"), "-p:Version=1.0.0"], succeeds: true);
+        CreateProject();
+        WriteProject(Project, $"""{PackageReference}<PackageReference Include="Far" Version="1.0.0" /><ProjectReference Include="../Near/Near.csproj" />""");
+        WriteContract(Service);
+
+        Step("Descriptions");
+        Build(true, "-p:UpdateContracts=true", DescriptionsAreErrors);
+        var published = File.ReadAllText(Published);
+        foreach (var name in new[] { "Near", "Far" })
+        {
+            foreach (var text in new[] { $"The {name} state.", $"The {name} size.", $"The {name} kind.", $"The kinds of {name}.", $"The first {name}." })
+                if (!published.Contains(text, StringComparison.Ordinal)) Check(false, $"the document has '{text}'");
+        }
+
+        Check(published.Contains("One message on each line.", StringComparison.Ordinal), "even the package of the generator can supply a type");
+
+        Step("Changes of the referenced project");
+        Build(true); // Runs once more, because the published file is new
+        var times = GetAssemblyTimes();
+        WriteLibrary(near, Library.Replace("Create() => Kind.One", "Create() => (Kind)1"));
+        Build(true);
+        Check(times.Length == Frameworks.Length && times.SequenceEqual(GetAssemblyTimes()), "unchanged descriptions do not recompile the service");
+        WriteLibrary(near, Library.Replace("The NAME size.", "The new size."));
+        Build(true);
+        Check(GetDocuments().All(static document => document.Contains("The new size.", StringComparison.Ordinal)), "another description is in the document");
+        Check(File.ReadAllText(Published) == published, "it needs no new version, and the published file stays");
+
+        Step("Documentation files with mistakes");
+        var files = Directory.GetFiles(Path.Combine(near, "bin"), "Near.xml", SearchOption.AllDirectories);
+        Check(files.Length == Frameworks.Length, "each target framework has a file");
+        foreach (var file in files) File.WriteAllText(file, File.ReadAllText(file).Split("</member>")[0] + "</member><member");
+        Build(true, "--no-dependencies");
+        Check(GetDocuments().All(static document => document.Contains("The Near state.", StringComparison.Ordinal) && !document.Contains("The kinds of Near.", StringComparison.Ordinal)), "half of a file has the first descriptions");
+        foreach (var file in files) File.Delete(file);
+        Build(true, "--no-dependencies");
+        Check(GetDocuments().All(static document => !document.Contains("The Near state.", StringComparison.Ordinal) && document.Contains("The Far state.", StringComparison.Ordinal)), "without a file, only its descriptions are missing");
+        Check(Build(false, "--no-incremental", "--no-dependencies", DescriptionsAreErrors).Contains("error JRPC017: 'State' needs a <summary> for the description of the contract: it is in 'Near', whose project must also set GenerateDocumentationFile", StringComparison.Ordinal), "JRPC017 when the project makes an error of it");
+        Build(true, DescriptionsAreErrors);
+        Check(GetDocuments().All(static document => document.Contains("The new size.", StringComparison.Ordinal)), "the next build has all of them");
+
+        Step("Clean");
+        Check(GetCopies().Length == 3 * Frameworks.Length, "the copies are in obj");
+        Build(true, "-t:Clean");
+        Check(GetCopies().Length == 0, "they are gone");
+    }
+
+    private string AddLibrary(string name)
+    {
+        var folder = Path.Combine(Folder, name);
+        Directory.CreateDirectory(folder);
+        WriteProject(folder, "", "<GenerateDocumentationFile>true</GenerateDocumentationFile>");
+        WriteLibrary(folder, Library);
+        return folder;
+    }
+
+    private static void WriteLibrary(string folder, string text) => File.WriteAllText(Path.Combine(folder, "State.cs"), text.Replace("NAME", Path.GetFileName(folder)));
+
+    private string[] GetDocuments() => [.. Frameworks.Select(framework => File.ReadAllText(Path.Combine(Project, "obj", "Release", framework, "jsonrpc", "sample.clock.openrpc.json")))];
+
+    private DateTime[] GetAssemblyTimes() => [.. Frameworks.Select(framework => Path.Combine(Project, "obj", "Release", framework, "My Service.dll")).Where(File.Exists).Select(File.GetLastWriteTimeUtc)];
+
+    /// <summary>Gets the copies of the documentation files of the project and both packages.</summary>
+    private string[] GetCopies() => Directory.GetFiles(Path.Combine(Project, "obj"), "*.xmldoc", SearchOption.AllDirectories);
+}
+
 /// <summary>A part of the test, with a project in a folder of its own.</summary>
 internal abstract class Part(string root, string[] frameworks, string name)
 {
@@ -399,13 +522,14 @@ internal abstract class Part(string root, string[] frameworks, string name)
         WriteContract(Contract);
     }
 
-    protected void WriteProject(string folder, string reference) => File.WriteAllText(Path.Combine(folder, Path.GetFileName(folder) + ".csproj"), $"""
+    protected void WriteProject(string folder, string reference, string properties = "") => File.WriteAllText(Path.Combine(folder, Path.GetFileName(folder) + ".csproj"), $"""
         <Project Sdk="Microsoft.NET.Sdk">
           <PropertyGroup>
             {FrameworksProperty}
             <ImplicitUsings>enable</ImplicitUsings>
             <Nullable>enable</Nullable>
             <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+            {properties}
           </PropertyGroup>
           <ItemGroup>
             {reference}

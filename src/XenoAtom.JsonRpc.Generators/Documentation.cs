@@ -18,22 +18,41 @@ internal sealed class Documentation
 {
     private readonly XElement? _root;
 
-    private Documentation(XElement? root) => _root = root;
+    /// <summary>The assembly and the id of a symbol whose text is only in the documentation file of a reference, or null.</summary>
+    private readonly (string Assembly, string Id)? _reference;
 
-    /// <summary>Gets the text of the <c>summary</c>, or an empty text.</summary>
-    public string Summary => GetText(_root?.Element("summary"));
+    /// <param name="root">The element with the elements of the documentation, or null when there is none.</param>
+    public Documentation(XElement? root) => _root = root;
 
-    /// <summary>Gets the text of <c>returns</c>, or an empty text.</summary>
-    public string Returns => GetText(_root?.Element("returns"));
+    private Documentation(string assembly, string id) => _reference = (assembly, id);
 
-    /// <summary>Gets the text of a <c>param</c>, or an empty text.</summary>
-    public string GetParameter(string name) => GetText(_root?.Elements("param").FirstOrDefault(element => (string?)element.Attribute("name") == name));
+    /// <summary>Gets the text of the <c>summary</c>.</summary>
+    public Description Summary => Get("summary");
+
+    /// <summary>Gets the text of <c>returns</c>.</summary>
+    public Description Returns => Get("returns");
+
+    /// <summary>Gets the text of a <c>param</c>.</summary>
+    public Description GetParameter(string name) => Get("param", name);
+
+    /// <summary>Gets the text of an element, or an empty text.</summary>
+    /// <param name="name">The name of the element.</param>
+    /// <param name="parameter">The name of the parameter of a <c>param</c>, or an empty text.</param>
+    public string GetText(string name, string parameter = "") => GetText(_root?.Elements(name).FirstOrDefault(element => parameter.Length == 0 || (string?)element.Attribute("name") == parameter));
 
     public static Documentation Of(ISymbol symbol, CancellationToken cancellationToken)
     {
+        // The definition, because a documentation file describes List<T> and not List<int>
+        symbol = symbol.OriginalDefinition;
         var xml = symbol.GetDocumentationCommentXml(cancellationToken: cancellationToken);
         if (string.IsNullOrEmpty(xml)) xml = ReadComments(symbol, cancellationToken);
-        if (string.IsNullOrEmpty(xml)) return new Documentation(null);
+        if (string.IsNullOrEmpty(xml))
+        {
+            // An IDE gives the comments of a reference to the compiler. A build does not.
+            var isCompiled = symbol.Locations.Any(static location => location.IsInMetadata);
+            return isCompiled && symbol.GetDocumentationCommentId() is { } id ? new Documentation(symbol.ContainingAssembly.Name, id) : new Documentation(null);
+        }
+
         try
         {
             return new Documentation(XElement.Parse(xml, LoadOptions.PreserveWhitespace));
@@ -44,6 +63,9 @@ internal sealed class Documentation
             return new Documentation(null);
         }
     }
+
+    private Description Get(string name, string parameter = "") =>
+        _reference is var (assembly, id) ? new Description("", new EquatableArray<DescriptionSource>([new DescriptionSource(assembly, id, name, parameter)])) : GetText(name, parameter);
 
     // A project without GenerateDocumentationFile has its documentation as normal comments.
     private static string? ReadComments(ISymbol symbol, CancellationToken cancellationToken)

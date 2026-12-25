@@ -106,16 +106,16 @@ internal sealed class OpenRpcWriter
         return _json.ToString();
     }
 
-    private void WriteDocumentation(string text)
+    private void WriteDocumentation(Description documentation)
     {
-        if (_withDocumentation && text.Length > 0) _json.Write("description", Literals.ToJson(text));
+        if (_withDocumentation && documentation.Text.Length > 0) _json.Write("description", Literals.ToJson(documentation.Text));
     }
 
     private void WriteValueDocumentation(TypeDefinition type)
     {
-        if (!_withDocumentation || type.Values.All(static value => value.Documentation.Length == 0)) return;
+        if (!_withDocumentation || type.Values.All(static value => value.Documentation.Text.Length == 0)) return;
         _json.StartObject("x-enum-descriptions");
-        foreach (var value in type.Values.Where(static value => value.Documentation.Length > 0)) _json.Write(value.JsonName, Literals.ToJson(value.Documentation));
+        foreach (var value in type.Values.Where(static value => value.Documentation.Text.Length > 0)) _json.Write(value.JsonName, Literals.ToJson(value.Documentation.Text));
         _json.EndObject();
     }
 
@@ -157,7 +157,7 @@ internal sealed class OpenRpcWriter
             _json.StartObject("schema");
             // The code of the only values without JSON is double.NaN, float.PositiveInfinity, ...
             var defaultWithoutJson = parameter.Default is { Json: null } value ? value.Code.Substring(value.Code.IndexOf('.') + 1) : null;
-            WriteReference(parameter.Type, "", parameter.Default?.Json, defaultWithoutJson);
+            WriteReference(parameter.Type, documentation: null, parameter.Default?.Json, defaultWithoutJson);
             _json.EndObject();
             _json.EndObject();
         }
@@ -201,14 +201,15 @@ internal sealed class OpenRpcWriter
     }
 
     /// <summary>Writes the members of the schema where a type is used.</summary>
-    private void WriteReference(TypeReference type, string documentation = "", string? defaultJson = null, string? defaultWithoutJson = null)
+    private void WriteReference(TypeReference type, Description? documentation = null, string? defaultJson = null, string? defaultWithoutJson = null)
     {
+        documentation ??= "";
         WriteDocumentation(documentation);
         if (_names.TryGetValue(type.Code, out var name))
         {
             // JSON Schema draft 7 ignores what is beside a "$ref"
             var reference = Literals.ToJson("#/components/schemas/" + Uri.EscapeDataString(name));
-            var combination = type.CanBeNull ? "anyOf" : defaultJson is not null || (_withDocumentation && documentation.Length > 0) ? "allOf" : null;
+            var combination = type.CanBeNull ? "anyOf" : defaultJson is not null || (_withDocumentation && documentation.Text.Length > 0) ? "allOf" : null;
             if (combination is null)
             {
                 _json.Write("$ref", reference);
