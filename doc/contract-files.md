@@ -1,6 +1,6 @@
 # Contract files
 
-The generator writes a description of each contract: an [OpenRPC 1.4](https://spec.open-rpc.org/) document in JSON, with a JSON Schema (draft 7) for each type. The text comes from the XML documentation of the interface and of its types, see [Descriptions](#descriptions).
+The generator writes a description of each contract: an [OpenRPC 1.4](https://spec.open-rpc.org/) document in JSON, with a JSON Schema (draft 7) for each type. The [descriptions](#descriptions) come from the XML comments on the interface and its types.
 
 You can do three things with it:
 
@@ -130,21 +130,19 @@ OpenRPC has no words for some things. They are in members that begin with `x-`:
 
 ### Descriptions
 
-Write a `<summary>` for the interface, its methods and its types, also for each property and each enum value. Use `<param>` for a parameter, also for one of a positional record, and `<returns>` for a result.
+Write a `<summary>` for each interface, method, type, property and enum value. Use `<param>` for method parameters other than the cancellation token and `<returns>` for a result. For a positional record, the generator looks for a property summary first, then a `<param>` on the record and finally one on the record that declares the property.
 
-A type can come from another project or from a package. Its text is then in the documentation file beside its assembly. So the project of the type needs this property:
+For types from another project or package, the build reads the XML file beside the assembly. Set this property in the project that defines the types:
 
 ```xml
 <GenerateDocumentationFile>true</GenerateDocumentationFile>
 ```
 
-The message `JRPC017` names everything that still has no description. An IDE shows it, and `dotnet build` does not. A project can make an error of it, which both show:
+`JRPC017` reports missing descriptions as information, not warnings: an IDE shows it, but `dotnet build` does not print it. It skips enums in `System` namespaces, such as `DayOfWeek`. To require descriptions, add this to the contract project:
 
 ```xml
 <WarningsAsErrors>$(WarningsAsErrors);JRPC017</WarningsAsErrors>
 ```
-
-The enums of .NET, such as `DayOfWeek`, have no description, and there is no message for them.
 
 ## rpc.discover
 

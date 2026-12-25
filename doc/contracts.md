@@ -396,6 +396,6 @@ The permission belongs to the contract and not to its version. It is `sample.doo
 | `JRPC009` | An attachment in a contract with `MaxAttachments = 0`, or a converter that is not valid | Set `MaxAttachments` |
 | `JRPC010` | A `[OneWay]` method has a result | Return `Task` or `ValueTask` |
 | `JRPC011` | An interface with `[JsonRpcObject]` is not valid, or is used where it cannot be. The message says why. | See [Objects](#objects) |
-| `JRPC017` | Something in a contract has no description. This is only a message and no error. | See [Descriptions](contract-files.md#descriptions) |
+| `JRPC017` | Missing description in a contract (informational by default) | See [Descriptions](contract-files.md#descriptions) |
 
 The codes `JRPC012` to `JRPC016` are about [schemas of records](schemas.md#errors-of-the-build), and those from `JRPC101` on about [published contracts](contract-files.md#errors-of-the-build).
