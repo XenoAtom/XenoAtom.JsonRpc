@@ -140,8 +140,8 @@ internal sealed class SchemaParser
             }
         }
 
-        if (definition.Documentation.Length == 0) ReportDescription(type, type.Name);
-        var node = new SchemaNode(TypeShape.Object) { Description = definition.Documentation };
+        if (definition.Documentation.Text.Length == 0) ReportDescription(type, type.Name);
+        var node = new SchemaNode(TypeShape.Object) { Description = definition.Documentation.Text };
         ReadAttributes(node, type, GetSchemaAttributes(type));
         var properties = TypeChecker.GetProperties(TypeChecker.GetAllProperties(type));
         foreach (var model in definition.Properties)
@@ -158,8 +158,8 @@ internal sealed class SchemaParser
     private SchemaNode? ParseProperty(TypeDefinition record, List<IPropertySymbol> properties, PropertyModel model, int level)
     {
         var property = properties.First(property => property.Name == model.Name);
-        if (model.Documentation.Length == 0) ReportDescription(property, property.Name);
-        if (ParseType(property.Type, model.Type, property, model.Documentation, level) is not { } node) return null;
+        if (model.Documentation.Text.Length == 0) ReportDescription(property, property.Name);
+        if (ParseType(property.Type, model.Type, property, model.Documentation.Text, level) is not { } node) return null;
 
         var syntax = (property.PartialImplementationPart ?? property).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken);
         if (syntax is PropertyDeclarationSyntax declaration && (declaration.ExpressionBody is not null ||
@@ -247,7 +247,7 @@ internal sealed class SchemaParser
             return null;
         }
 
-        foreach (var value in definition.Values.Where(static value => value.Documentation.Length == 0))
+        foreach (var value in definition.Values.Where(static value => value.Documentation.Text.Length == 0))
             ReportDescription(symbol.GetMembers(value.Name).FirstOrDefault() ?? symbol, $"{symbol.Name}.{value.Name}");
         return new SchemaNode(TypeShape.Enum) { CanBeNull = reference.CanBeNull, Description = description, Values = definition.Values };
     }

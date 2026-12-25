@@ -16,6 +16,8 @@ namespace XenoAtom.JsonRpc.Generators;
 public sealed class JsonRpcGenerator : IIncrementalGenerator
 {
     internal const string ResultStep = "Result";
+    internal const string DescriptionSourceStep = "DescriptionSource";
+    internal const string DescriptionStep = "Description";
     internal const string ContractStep = "Contract";
     internal const string NameStep = "Name";
     internal const string DiagnosticStep = "Diagnostic";
@@ -35,9 +37,30 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
             .Select(static (result, _) => result!)
             .WithTrackingName(ResultStep);
 
-        var contracts = results
+        // The function above cannot see additional files. So the models say which descriptions are only in the documentation files of references, and they are added here.
+        var parsedContracts = results
             .Where(static result => result.Contract is not null)
-            .Select(static (result, _) => result.Contract!)
+            .Select(static (result, _) => result.Contract!);
+
+        var descriptionSources = parsedContracts
+            .SelectMany(static (contract, _) => contract.GetDescriptionSources())
+            .Collect()
+            .Select(static (sources, _) => sources.Distinct().ToEquatableArray())
+            .WithTrackingName(DescriptionSourceStep);
+
+        var descriptions = context.AdditionalTextsProvider
+            .Combine(context.AnalyzerConfigOptionsProvider)
+            .Select(static (value, _) => (File: value.Left, Assembly: ReferenceDocumentation.GetAssembly(value.Left, value.Right)))
+            .Where(static value => value.Assembly.Length > 0)
+            .Combine(descriptionSources)
+            .SelectMany(static (value, cancellationToken) => ReferenceDocumentation.Read(value.Left.File, value.Left.Assembly, value.Right, cancellationToken))
+            .Collect()
+            .Select(static (descriptions, _) => descriptions.ToEquatableArray())
+            .WithTrackingName(DescriptionStep);
+
+        var contracts = parsedContracts
+            .Combine(descriptions)
+            .Select(static (value, _) => value.Left.FillDescriptions(value.Right))
             .WithTrackingName(ContractStep);
 
         var conflicts = contracts
@@ -86,12 +109,19 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
         var duplicateSchemas = equalSchemas.SelectMany(static (names, _) => names).Combine(context.CompilationProvider);
         context.RegisterSourceOutput(duplicateSchemas, static (output, value) => ReportDuplicate(output, Diagnostics.DuplicateSchema, value.Left.Type, value.Left.Name, value.Right));
 
+        var missingDescriptions = results
+            .SelectMany(static (result, _) => result.MissingDescriptions)
+            .Combine(descriptions)
+            .Where(static value => !value.Left.Sources.Any(source => value.Right.Any(description => description.Source == source)))
+            .Select(static (value, _) => value.Left.Diagnostic);
+
         // Two contracts or schemas can use the same type or the same context, and each error is reported once.
         var diagnostics = results
             .SelectMany(static (result, _) => result.Diagnostics)
             .Collect()
             .Combine(schemaResults.SelectMany(static (result, _) => result.Diagnostics).Collect())
-            .SelectMany(static (items, _) => items.Left.Concat(items.Right).Distinct())
+            .Combine(missingDescriptions.Collect())
+            .SelectMany(static (items, _) => items.Left.Left.Concat(items.Left.Right).Concat(items.Right).Distinct())
             .WithTrackingName(DiagnosticStep);
         context.RegisterSourceOutput(diagnostics, static (output, diagnostic) => output.ReportDiagnostic(diagnostic.ToDiagnostic()));
 

@@ -90,7 +90,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     public void AddConnectedObject(INamedTypeSymbol type, string wireName)
     {
         var code = GetCode(type);
-        _definitions[code] = new TypeDefinition { Code = code, Name = type.Name, Shape = TypeShape.ConnectedObject, Documentation = GetSummary(type), WireName = wireName };
+        _definitions[code] = new TypeDefinition { Code = code, Name = type.Name, Shape = TypeShape.ConnectedObject, Documentation = Describe(GetSummary(type), type), WireName = wireName };
     }
 
     /// <summary>
@@ -266,7 +266,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         }
 
         var code = GetCode(type);
-        _definitions[code] = new TypeDefinition { Code = code, Name = type.Name, Shape = TypeShape.Attachment, Documentation = GetSummary(type), Converter = GetCode(converter) };
+        _definitions[code] = new TypeDefinition { Code = code, Name = type.Name, Shape = TypeShape.Attachment, Documentation = Describe(GetSummary(type), type), Converter = GetCode(converter) };
         return true;
     }
 
@@ -285,7 +285,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
                 Report(field, type, "each enum member needs a distinct value so the JSON name is unambiguous");
             if (!names.Add(name)) diagnostics.Report(Diagnostics.DuplicateJsonName, field, type.ToDisplayString(), name);
             if (name.Trim().Length != name.Length || name.Length == 0 || name.Contains(',')) Report(field, type, $"the JSON name '{name}' of a value cannot be empty, contain a comma, or begin or end with white space");
-            values.Add(new EnumValueModel(field.Name, name, GetSummary(field)));
+            values.Add(new EnumValueModel(field.Name, name, Describe(GetSummary(field), field)));
         }
 
         if (IsSchema && values.Count == 0) Report(type, type, "the enum must have at least one value");
@@ -295,7 +295,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             Code = code,
             Name = type.Name,
             Shape = TypeShape.Enum,
-            Documentation = GetSummary(type),
+            Documentation = Describe(GetSummary(type), type),
             Values = values.ToEquatableArray(),
             HasZero = type.GetMembers().OfType<IFieldSymbol>().Any(static field => field.HasConstantValue && Literals.ToBits(field.ConstantValue!) == 0),
             IsFlags = type.GetAttributes().Any(static attribute => Attributes.Is(attribute.AttributeClass, "System", "FlagsAttribute")),
@@ -333,11 +333,10 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             var name = Attributes.GetJsonName(property);
             if (!names.Add(name)) diagnostics.Report(Diagnostics.DuplicateJsonName, property, type.ToDisplayString(), name);
             if (CheckProperty(property, parameter, constructor) is not { } model) continue;
-            var summary = GetSummary(property);
-            if (summary.Length == 0) summary = documentation.GetParameter(property.Name); // Of a record
-            if (summary.Length == 0 && IsSchema && !SymbolEqualityComparer.Default.Equals(type, property.ContainingType))
+            var summary = GetSummary(property).Or(documentation.GetParameter(property.Name)); // Of a record
+            if (summary.Text.Length == 0 && IsSchema && !SymbolEqualityComparer.Default.Equals(type, property.ContainingType))
                 summary = Documentation.Of(property.ContainingType, cancellationToken).GetParameter(property.Name);
-            models.Add(model with { Name = property.Name, JsonName = name, Documentation = summary });
+            models.Add(model with { Name = property.Name, JsonName = name, Documentation = Describe(summary, property) });
         }
 
         var code = GetCode(type);
@@ -346,7 +345,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             Code = code,
             Name = type.Name,
             Shape = TypeShape.Object,
-            Documentation = documentation.Summary,
+            Documentation = Describe(documentation.Summary, type),
             Properties = models.ToEquatableArray(),
             Discriminator = discriminator,
             DerivedTypes = derivedTypes.ToEquatableArray(),
@@ -558,5 +557,15 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
     private static int? GetIgnoreCondition(IPropertySymbol property) =>
         Attributes.FindJson(property, "JsonIgnoreAttribute") is { } attribute ? Attributes.GetProperty(attribute, "Condition") as int? ?? IgnoreAlways : null;
 
-    private string GetSummary(ISymbol symbol) => Documentation.Of(symbol, cancellationToken).Summary;
+    private Description GetSummary(ISymbol symbol) => Documentation.Of(symbol, cancellationToken).Summary;
+
+    /// <summary>Remembers a type or a member without a description. For a schema this is an error of <see cref="SchemaParser"/>, and nobody can describe an enum of .NET.</summary>
+    private Description Describe(Description description, ISymbol symbol)
+    {
+        var type = symbol as ITypeSymbol ?? symbol.ContainingType;
+        if (IsSchema || type is INamedTypeSymbol named && IsFromSystem(named)) return description;
+        var isPositional = symbol.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is ParameterSyntax;
+        var name = isPositional || symbol is ITypeSymbol ? type.Name : $"{type.Name}.{symbol.Name}";
+        return diagnostics.CheckDescription(description, symbol, name, isPositional ? $"<param name=\"{symbol.Name}\">" : "<summary>");
+    }
 }

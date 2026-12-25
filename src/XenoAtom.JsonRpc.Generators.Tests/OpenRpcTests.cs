@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis.CSharp;
 using XenoAtom.JsonRpc.Generated;
 
 namespace XenoAtom.JsonRpc.Generators.Tests;
@@ -114,11 +115,12 @@ public sealed partial class OpenRpcTests
     });
 
     /// <summary>Gets the description of the only contract of a project that compiles.</summary>
-    internal static ContractDescription Describe(params string[] sources)
+    internal static ContractDescription Describe(params string[] sources) => Describe(GeneratorHost.Compile(sources));
+
+    internal static ContractDescription Describe(CSharpCompilation compilation, params DocumentationFile[] files)
     {
-        var compilation = GeneratorHost.Compile(sources);
-        GeneratorHost.GenerateValid(compilation);
-        var result = GeneratorHost.CreateDriver().RunGenerators(compilation).GetRunResult().Results[0];
+        GeneratorHost.GenerateValid(compilation, files);
+        var result = GeneratorHost.CreateDriver(files).RunGenerators(compilation).GetRunResult().Results[0];
         return OpenRpcWriter.Write((ContractModel)result.TrackedSteps[JsonRpcGenerator.ContractStep].Single().Outputs.Single().Value);
     }
 

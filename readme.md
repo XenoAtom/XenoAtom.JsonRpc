@@ -137,7 +137,7 @@ For two processes or two computers, only the transport is another one: see [Tran
 
 | Page | Content |
 | :--- | :--- |
-| [Contracts](doc/contracts.md) | Attributes, allowed types, attachments, objects, versions, and the errors `JRPC001` to `JRPC011` |
+| [Contracts](doc/contracts.md) | Attributes, allowed types, attachments, objects, versions, and the codes `JRPC001` to `JRPC011` and `JRPC017` |
 | [Connections](doc/connections.md) | Life of a connection, errors, deadlines, cancellation, reconnection, permissions, streams, objects, groups, threads, tracing and limits |
 | [Transports](doc/transports.md) | WebSocket, streams and pipes, memory, and how to write your own |
 | [Contract files](doc/contract-files.md) | Descriptions, publishing, compatible changes, `rpc.discover`, and calls without the interface |

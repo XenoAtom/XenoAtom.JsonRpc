@@ -22,6 +22,9 @@
     - UpdateContracts: true writes the published contracts and schemas, best on the command line.
     - JsonRpcContractsFolder: the folder with the published contracts and schemas, "contracts" by default.
 
+    The text of the documents comes from the comments in C#. For the types of other projects and packages, it comes from the documentation files beside their assemblies.
+    So such a project needs GenerateDocumentationFile. JRPC017 is a message for what still has no description. <WarningsAsErrors>JRPC017</WarningsAsErrors> makes an error of it.
+
     Targets that need the files run after WriteJsonRpcFiles and find them in @(JsonRpcGeneratedFile). The files can come from other generators too: each [assembly: JsonRpcGeneratedFile]
     is written, and only those that end with .openrpc.json and the schemas of this library are compared.
   -->
@@ -50,6 +53,37 @@
 
   <UsingTask TaskName="XenoAtom.JsonRpc.Build.WriteJsonRpcFiles" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
   <UsingTask TaskName="XenoAtom.JsonRpc.Build.FindRemovedContracts" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
+  <UsingTask TaskName="XenoAtom.JsonRpc.Build.CopyReferenceDocumentation" AssemblyFile="$(JsonRpcBuildAssembly)" TaskFactory="$(JsonRpcTaskFactory)" />
+
+  <!--
+    Gives the documentation files of the references to the generator, because the compiler has no comments of a type that is already compiled.
+    The compiler gets copies in obj:
+    - A copy only changes with its content. A build of a referenced project always writes its documentation file, and each time this project would be compiled again.
+    - Nobody else writes or deletes it while the compiler reads it. A file that the compiler cannot read is an error.
+    - It has another extension. Other generators take each additional file with .xml as their own: that of Microsoft.AspNetCore.OpenApi gets the same types twice, and the program fails.
+    The references of .NET are left out, because a contract only has simple types and enums of it, and this library is, because it has no types for contracts.
+    A project that gets this file from another one, and has no generator, needs nothing.
+    In an IDE, the assembly with the task does not exist before the first build when the project builds it itself.
+  -->
+  <ItemGroup>
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="JsonRpcReference" />
+  </ItemGroup>
+
+  <Target Name="_AddJsonRpcReferenceDocumentation" AfterTargets="ResolveReferences">
+    <ItemGroup>
+      <_JsonRpcGenerator Include="@(Analyzer)" Condition="'%(Filename)' == 'XenoAtom.JsonRpc.Generators'" />
+      <_JsonRpcReference Include="@(ReferencePath)" Condition="'@(_JsonRpcGenerator)' != '' and '%(ReferencePath.FrameworkReferenceName)' == '' and '%(ReferencePath.Filename)' != 'XenoAtom.JsonRpc'" />
+    </ItemGroup>
+    <CopyReferenceDocumentation Condition="'@(_JsonRpcReference)' != '' and Exists('$(JsonRpcBuildAssembly)')"
+                                References="@(_JsonRpcReference)"
+                                OutputFolder="$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'jsonrpc.references'))">
+      <Output TaskParameter="Files" ItemName="_JsonRpcReferenceDocumentation" />
+    </CopyReferenceDocumentation>
+    <ItemGroup>
+      <AdditionalFiles Include="@(_JsonRpcReferenceDocumentation)" />
+      <FileWrites Include="@(_JsonRpcReferenceDocumentation)" />
+    </ItemGroup>
+  </Target>
 
   <!-- Here and not above, because the path of obj is not complete where NuGet imports this file. -->
   <Target Name="_PrepareJsonRpcFiles">

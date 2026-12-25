@@ -1,6 +1,6 @@
 # Contract files
 
-The generator writes a description of each contract: an [OpenRPC 1.4](https://spec.open-rpc.org/) document in JSON, with a JSON Schema (draft 7) for each type. The text comes from the XML documentation of the interface.
+The generator writes a description of each contract: an [OpenRPC 1.4](https://spec.open-rpc.org/) document in JSON, with a JSON Schema (draft 7) for each type. The text comes from the XML documentation of the interface and of its types, see [Descriptions](#descriptions).
 
 You can do three things with it:
 
@@ -127,6 +127,24 @@ OpenRPC has no words for some things. They are in members that begin with `x-`:
 | `x-flags` | Schema | The names of an enum with `[Flags]` |
 | `x-enum-descriptions` | Schema | The documentation of the values of an enum |
 | `x-omitted` | Schema | The members that an answer leaves out for some values |
+
+### Descriptions
+
+Write a `<summary>` for the interface, its methods and its types, also for each property and each enum value. Use `<param>` for a parameter, also for one of a positional record, and `<returns>` for a result.
+
+A type can come from another project or from a package. Its text is then in the documentation file beside its assembly. So the project of the type needs this property:
+
+```xml
+<GenerateDocumentationFile>true</GenerateDocumentationFile>
+```
+
+The message `JRPC017` names everything that still has no description. An IDE shows it, and `dotnet build` does not. A project can make an error of it, which both show:
+
+```xml
+<WarningsAsErrors>$(WarningsAsErrors);JRPC017</WarningsAsErrors>
+```
+
+The enums of .NET, such as `DayOfWeek`, have no description, and there is no message for them.
 
 ## rpc.discover
 
