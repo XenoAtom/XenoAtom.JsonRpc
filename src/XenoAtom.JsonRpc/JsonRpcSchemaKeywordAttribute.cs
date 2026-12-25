@@ -20,4 +20,13 @@ public sealed class JsonRpcSchemaKeywordAttribute(string key) : Attribute
 
     /// <summary>Gets or sets what the keyword describes. The default is <see cref="JsonRpcSchemaTarget.Value"/>.</summary>
     public JsonRpcSchemaTarget Target { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to translate a C# property name or an array of such names to JSON names. The default is <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// Use this option on a keyword applied to a property or its positional parameter. Each name must identify a public property
+    /// in the schema of the same record. The generator honors <see cref="System.Text.Json.Serialization.JsonPropertyNameAttribute"/>.
+    /// </remarks>
+    public bool IsPropertyName { get; set; }
 }

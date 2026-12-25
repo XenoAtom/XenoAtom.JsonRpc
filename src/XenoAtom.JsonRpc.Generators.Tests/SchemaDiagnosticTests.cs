@@ -423,6 +423,152 @@ public sealed class SchemaDiagnosticTests
     }
 
     [TestMethod]
+    [DataRow("[{|JRPC016:BelongsTo(\"Missing\")|}] public int X { get; init; }", "[BelongsTo] is invalid on 'X': 'Missing' is not the C# name of a public property in the schema of 'Settings'")]
+    [DataRow("[{|JRPC016:BelongsTo(\"x\")|}] public int X { get; init; }", "[BelongsTo] is invalid on 'X': 'x' is not the C# name of a public property in the schema of 'Settings'")] // The name in JSON
+    [DataRow("[{|JRPC016:BelongsTo(nameof(X), \"Hidden\")|}] public int X { get; init; } [JsonIgnore] public int Hidden { get; init; }", "[BelongsTo] is invalid on 'X': 'Hidden' is not the C# name of a public property in the schema of 'Settings'")]
+    public void KeywordMustNameAPropertyInTheSchema(string property, string expected)
+    {
+        Assert.AreEqual(expected, ExpectError(property, SchemaTests.Secrets));
+    }
+
+    [TestMethod]
+    [DataRow("false")]
+    [DataRow("new int[0]")]
+    [DataRow("new string[] { null! }")]
+    [DataRow("new object[] { new string[] { nameof(X) } }")]
+    [DataRow("new object[] { (string[]?)null }")]
+    public void PropertyNamesMustBeStrings(string argument)
+    {
+        var message = ExpectError($"[{{|JRPC016:Link({argument})|}}] public int X {{ get; init; }}", """
+            public sealed class LinkAttribute([JsonRpcSchemaKeyword("x-link", IsPropertyName = true)] object name) : Attribute { public object Name => name; }
+            """);
+        Assert.Contains("a string or an array of strings", message);
+    }
+
+    [TestMethod]
+    public void InheritedKeywordCannotNameAnIgnoredOverride()
+    {
+        var message = GeneratorHost.ExpectErrors("""
+            public record Base
+            {
+                /// <summary>The name.</summary>
+                public virtual string? Name { get; init; }
+                /// <summary>The password.</summary>
+                [{|JRPC016:BelongsTo(nameof(Name))|}] public Secret? Password { get; init; }
+            }
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings : Base { [JsonIgnore] public override string? Name { get; init; } }
+            """, SchemaTests.Secrets, SchemaTests.Context()).Single();
+        Assert.Contains("the schema of 'Settings'", message);
+    }
+
+    [TestMethod]
+    public void KeywordOfARecordCannotNameAProperty()
+    {
+        var message = GeneratorHost.ExpectErrors("""
+            public sealed class MainAttribute([JsonRpcSchemaKeyword("x-main", IsPropertyName = true)] string name) : Attribute { public string Name => name; }
+            /** <summary>The settings.</summary> */ [JsonRpcSchema("test", Json = typeof(SettingsJson)), {|JRPC016:Main("X")|}]
+            public sealed record Settings { /** <summary>X.</summary> */ public int X { get; init; } }
+            """, SchemaTests.Context()).Single();
+        Assert.Contains("apply this keyword to a property or its positional parameter", message);
+    }
+
+    [TestMethod]
+    [DataRow("public Text {|JRPC015:X|} { get; init; } = new();", OnlyNull)]
+    [DataRow("public Text? {|JRPC015:X|} { get; init; } = new();", OnlyNull)]
+    [DataRow("public Text {|JRPC015:X|} { get; init; }", OnlyNull)]
+    [DataRow("public Text? {|JRPC015:X|} { get; init; } = \"hunter2\";", OnlyNull)] // The compiler finds a constant before the conversion operator
+    [DataRow("public Text? {|JRPC015:X|} { get; init; } = Hidden; private const string Hidden = \"hunter2\";", OnlyNull)]
+    [DataRow("public Text? {|JRPC015:X|} { get; init; } = (string?)null;", OnlyNull)]
+    [DataRow("public Text? {|JRPC015:X|} { get; init; } = default(Text);", OnlyNull)]
+    [DataRow("public Text? {|JRPC015:X|} { get; init; } = (Text)default;", OnlyNull)]
+    [DataRow("public Wrong? {|JRPC014:X|} { get; init; }", "[JsonConverter]")]
+    [DataRow("public Mismatch? {|JRPC014:X|} { get; init; }", "[JsonConverter]")]
+    [DataRow("public Plain? {|JRPC014:X|} { get; init; }", "a type with [JsonRpcSchemaString] needs a [JsonConverter] that reads and writes a string")]
+    public void InvalidSchemaString(string property, string expected)
+    {
+        var message = ExpectError(property, """
+            [JsonRpcSchemaString, JsonConverter(typeof(TextConverter))] public struct Text { public static implicit operator Text(string? text) => default; }
+            [JsonRpcSchemaString] public sealed class Plain;
+            [JsonRpcSchemaString, JsonConverter(typeof(string))] public sealed class Wrong;
+            [JsonRpcSchemaString, JsonConverter(typeof(TextConverter))] public sealed class Mismatch;
+            public sealed class TextConverter : JsonConverter<Text>
+            {
+                public override Text Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => default;
+                public override void Write(Utf8JsonWriter writer, Text value, JsonSerializerOptions options) => writer.WriteStringValue("");
+            }
+            """);
+        Assert.Contains(expected, message);
+        Assert.DoesNotContain("hunter2", message);
+    }
+
+    private const string OnlyNull = "an optional member with [JsonRpcSchemaString] must allow null and default to null";
+
+    [TestMethod]
+    public void WriteOnlyDefaultsAreNotPublished()
+    {
+        var message = ExpectError("public Secret? {|JRPC015:X|} { get; init; } = new() { Text = \"hunter2\" };", SchemaTests.Secrets);
+        Assert.Contains(OnlyNull, message);
+        Assert.DoesNotContain("hunter2", message);
+    }
+
+    [TestMethod]
+    public void SchemaStringCannotBeTheRoot()
+    {
+        GeneratorHost.ExpectErrors(SchemaTests.Secrets.Replace("public sealed class Secret {", """
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed class {|JRPC012:Secret|} {
+            """), SchemaTests.Context("Secret"));
+    }
+
+    [TestMethod]
+    public void SchemaStringCannotChangeAContract()
+    {
+        var message = GeneratorHost.ExpectErrors("""
+            [JsonRpcContract("test", 1, Json = typeof(SettingsJson))]
+            public interface IContract { Task SetAsync(Color color, CancellationToken cancellationToken); }
+            """, SchemaTests.Secrets.Replace("struct Color", "struct {|JRPC005:Color|}"), SchemaTests.Context("Color")).Single();
+        Assert.Contains("[JsonConverter]", message);
+    }
+
+    [TestMethod]
+    public void MemberCannotRepeatAKeywordOfItsType()
+    {
+        Assert.Contains("another attribute already specifies 'x-secret'", ExpectError("[{|JRPC016:Mark(true)|}] public Secret? X { get; init; }", SchemaTests.Secrets));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void InvalidKeywordInAnotherProjectIsReportedAtTheProperty(bool isSource)
+    {
+        var types = SchemaTests.Secrets.Replace("x-secret", "invalid");
+        var library = isSource ? GeneratorHost.Compile(types).WithAssemblyName("Library").ToMetadataReference() : GeneratorHost.CompileLibrary(types);
+        GeneratorHost.ExpectErrors([library], Settings("/** <summary>The password.</summary> */ public Secret? {|JRPC016:Password|} { get; init; }"), SchemaTests.Attributes, SchemaTests.Context());
+    }
+
+    [TestMethod]
+    public void PartialPropertyCannotHideAnInitializer()
+    {
+        var message = GeneratorHost.ExpectErrors("""
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed partial record Settings
+            {
+                /// <summary>The password.</summary>
+                public partial Secret? {|JRPC014:Password|} { get; set; }
+            }
+            """, """
+            public partial record Settings
+            {
+                public partial Secret? Password { get => field; set => field = value; } = new() { Text = "hunter2" };
+            }
+            """, SchemaTests.Secrets, SchemaTests.Context()).Single();
+        Assert.DoesNotContain("hunter2", message);
+    }
+
+    [TestMethod]
     public void InvalidKeywordTarget()
     {
         ExpectError("[{|JRPC016:Unit|}] public int X { get; init; }", """

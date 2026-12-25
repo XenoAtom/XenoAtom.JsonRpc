@@ -114,6 +114,43 @@ public sealed class SchemaComparerTests
         CollectionAssert.AreEqual(expected, Compare(s_published.Value, Change(text, replacement)));
     }
 
+    /// <summary>Adding or removing the writeOnly annotation changes the type.</summary>
+    [TestMethod]
+    public void WriteOnly()
+    {
+        var source = Source.Replace("string? Note", "Color? Note") + SchemaTests.Secrets;
+        var first = Describe(source);
+        var second = Describe(source.Replace("[JsonRpcSchemaString,", "[JsonRpcSchemaString(IsWriteOnly = true),"));
+        Assert.IsEmpty(Compare(s_published.Value, first));
+        CollectionAssert.AreEqual(new[] { "breaking: 'note' has the type 'write-only string' and had 'string'" }, Compare(first, second));
+        CollectionAssert.AreEqual(new[] { "breaking: 'note' has the type 'string' and had 'write-only string'" }, Compare(second, first));
+        Assert.IsEmpty(Compare(second, second));
+        Assert.AreEqual("JRPC103", PublishedSchema.Check(second.Replace("\"writeOnly\": true", "\"writeOnly\": 1"), second).Single().Code);
+    }
+
+    [TestMethod]
+    [DataRow("Secret? Note { get; init; }", "null", "\"hunter2\"")]
+    [DataRow("Secret[] Note { get; init; } = [];", "[]", "[\"hunter2\"]")]
+    [DataRow("Dictionary<string, Entry> Note { get; init; } = [];", "{}", "{\"entry\":{\"password\":\"hunter2\"}}")]
+    public void ComparisonDoesNotPrintWriteOnlyDefaults(string declaration, string initial, string changed)
+    {
+        var current = Describe($$"""
+            /// <summary>The settings.</summary>
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed record Settings
+            {
+                /// <summary>The note.</summary>
+                public {{declaration}}
+            }
+            /// <summary>An entry.</summary>
+            public sealed record Entry { /** <summary>The password.</summary> */ public Secret? Password { get; init; } }
+            """ + SchemaTests.Secrets);
+        var published = current.Replace($"\"default\": {initial}", $"\"default\": {changed}");
+        var error = PublishedSchema.Check(published, current).Single();
+        Assert.AreEqual("JRPC102", error.Code);
+        Assert.DoesNotContain("hunter2", error.Message);
+    }
+
     /// <summary>Only a published mark allows removal. It does not allow changes that would otherwise break existing files.</summary>
     [TestMethod]
     [DataRow("", "[ReplacedBy(nameof(Size))]", "compatible: 'count' is now replaced by 'size'")]

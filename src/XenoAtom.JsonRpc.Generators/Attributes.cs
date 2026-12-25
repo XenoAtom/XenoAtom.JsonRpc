@@ -45,6 +45,9 @@ internal static class Attributes
     public static IEnumerable<AttributeData> FindAll(ISymbol symbol, string name) =>
         symbol.GetAttributes().Where(attribute => IsOrDerivesFrom(attribute.AttributeClass, Library, name));
 
+    /// <summary>Gets an attribute of this library from which no other one derives, or null.</summary>
+    public static AttributeData? Find(ISymbol symbol, string name) => symbol.GetAttributes().FirstOrDefault(attribute => Is(attribute.AttributeClass, Library, name));
+
     /// <summary>
     /// Gets the attributes of a type that this declaration of it has to read: a partial type has several declarations, and only the one with the first attribute counts.
     /// </summary>

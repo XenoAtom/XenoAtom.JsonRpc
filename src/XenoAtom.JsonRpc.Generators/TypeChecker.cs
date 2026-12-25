@@ -115,6 +115,15 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             return null;
         }
 
+        // The type can come from another project: a schema needs nothing from its source.
+        if (IsSchema && Attributes.Find(type, "JsonRpcSchemaStringAttribute") is not null)
+        {
+            var converter = Attributes.GetArgument(Attributes.FindJson(type, "JsonConverterAttribute"), 0) as INamedTypeSymbol;
+            if (converter is null || !IsConverterFor(converter, type, allowFactory: true))
+                return Fail("a type with [JsonRpcSchemaString] needs a [JsonConverter] that reads and writes a string");
+            return Create(TypeShape.String);
+        }
+
         if (GetSimpleShape(type) is { } simple) return Create(simple);
         if (type is IArrayTypeSymbol array)
         {
@@ -226,6 +235,20 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
         _ => null,
     };
 
+    private static bool IsConverterFor(INamedTypeSymbol converter, ITypeSymbol type, bool allowFactory)
+    {
+        if (converter.IsAbstract || converter.IsUnboundGenericType ||
+            !converter.InstanceConstructors.Any(static constructor => constructor.Parameters.IsEmpty && constructor.DeclaredAccessibility == Accessibility.Public)) return false;
+
+        for (var current = converter; current is not null; current = current.BaseType)
+        {
+            if (Attributes.Is(current.OriginalDefinition, JsonSerialization, "JsonConverter`1")) return SymbolEqualityComparer.Default.Equals(current.TypeArguments[0], type);
+            if (allowFactory && Attributes.Is(current, JsonSerialization, "JsonConverterFactory")) return true;
+        }
+
+        return false;
+    }
+
     private bool CheckAttachment(ITypeSymbol type, AttributeData attribute, ISymbol owner)
     {
         if (maxAttachments <= 0)
@@ -236,14 +259,7 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
 
         if (!_known.Add(type)) return true;
         var converter = Attributes.GetArgument(attribute, 1) as INamedTypeSymbol;
-        var converts = false;
-        for (var current = converter; current is not null; current = current.BaseType)
-        {
-            converts |= Attributes.Is(current.OriginalDefinition, JsonSerialization, "JsonConverter`1") && SymbolEqualityComparer.Default.Equals(current.TypeArguments[0], type);
-        }
-
-        if (converter is null || !converts || converter.IsAbstract || converter.IsUnboundGenericType || !compilation.IsSymbolAccessibleWithin(converter, compilation.Assembly) ||
-            !converter.InstanceConstructors.Any(static constructor => constructor.Parameters.IsEmpty && constructor.DeclaredAccessibility == Accessibility.Public))
+        if (converter is null || !IsConverterFor(converter, type, allowFactory: false) || !compilation.IsSymbolAccessibleWithin(converter, compilation.Assembly))
         {
             diagnostics.Report(Diagnostics.InvalidConverter, Attributes.GetLocation(attribute) ?? owner.Locations.FirstOrDefault(static location => location.IsInSource), converter?.ToDisplayString() ?? "null", type.ToDisplayString());
             return true;
