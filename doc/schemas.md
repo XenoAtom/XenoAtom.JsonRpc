@@ -56,8 +56,9 @@ See the [generated schema](../samples/HelloRpc/contracts/sample.clock.settings.s
 | Member type | Rules |
 | :--- | :--- |
 | `bool`, `string`, `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal` | Each can be nullable. Numbers must be finite. |
+| A class or struct with `[JsonRpcSchemaString]` | Its [converter](#types-that-use-a-json-string) must read and write a JSON string. |
 | Enum | It can be nullable. It must have at least one member and no aliases or `[Flags]`. Use a list for multiple choices. |
-| One-dimensional array, `List<T>`, `IReadOnlyList<T>`, `IEnumerable<T>`, `ReadOnlyMemory<T>` | Elements must be booleans, numbers, strings or enum values. The binary types `byte[]` and `ReadOnlyMemory<byte>` are not supported. |
+| One-dimensional array, `List<T>`, `IReadOnlyList<T>`, `IEnumerable<T>`, `ReadOnlyMemory<T>` | Elements must be booleans, numbers, strings (including types with `[JsonRpcSchemaString]`) or enum values. The binary types `byte[]` and `ReadOnlyMemory<byte>` are not supported. |
 | `Dictionary<string, T>`, `IReadOnlyDictionary<string, T>` | Each value must be a record or class. A nested record is allowed only as a dictionary value. |
 
 Collections and their elements cannot be null. Use an empty collection instead. A dictionary key identifies its record even when other entries are added or removed.
@@ -65,6 +66,26 @@ Collections and their elements cannot be null. Use an empty collection instead. 
 A schema can contain at most six levels. The root counts as one level. Each dictionary, record and list adds one level. The UTF-8 document must fit in 32 KiB.
 
 The schema records the numeric type in `format`. Not all validators enforce numeric formats or preserve the precision of large integers. Check that the values fit the .NET type before using them.
+
+### Types that use a JSON string
+
+If a class or struct has a `[JsonConverter]` that reads and writes a JSON string, mark the type with `[JsonRpcSchemaString]`. For example, a password can have its own type:
+
+```csharp
+[JsonRpcSchemaString(IsWriteOnly = true), JsonConverter(typeof(SecretConverter))]
+public sealed class Secret
+{
+    // …
+}
+```
+
+The type can come from another project. Use a `JsonConverter<T>` for that type or a `JsonConverterFactory`, with a public parameterless constructor. The generator checks the declaration but does not run the converter or verify the JSON it produces. This attribute does not enable custom converters in JSON-RPC contracts.
+
+- Use a nullable property such as `public Secret? Password { get; init; }`. Its only allowed default is `null`. In a record stored in a dictionary, you can instead require the property, for example `public required Secret Password { get; init; }`.
+- Use `[StringLength]` and [custom keywords](#keywords-of-your-own) as you would for a string. The generator copies keywords from the type to each property of that type. For a list, it puts them on `items`. Two attributes cannot supply the same keyword on the same value.
+
+> [!IMPORTANT]
+> `IsWriteOnly = true` adds `"writeOnly": true` to the schema. It tells consumers not to return the value. It does not hide the value or change serialization. Your converter and application must protect the password.
 
 ### Default values
 
@@ -111,6 +132,7 @@ On a property, `[Unit("s")]` adds `"x-unit": "s"` to its schema.
 - Start the keyword with `x-`. Follow it with 1 to 126 lowercase ASCII letters, digits or hyphens. The generator reserves `x-enum-descriptions` for enum documentation, `x-jsonrpc-schema` to identify its files and `x-replaced-by` for [replaced members](#replace-a-member).
 - The generator reads arguments where you use the attribute. It does not run constructors. Do not initialize a keyword property or set it in the constructor.
 - The generator omits `null`, `false` and properties not set at the point of use. It writes enum values by name.
+- Adding, changing or removing a keyword on a published member is a [breaking change](#which-changes-are-compatible).
 - The default target, `JsonRpcSchemaTarget.Value`, describes the record or property. Use `Text` for a string or each string in a list. Use `Keys` for dictionary keys. A key keyword appears on the dictionary, beside `additionalProperties`.
 
 To attach a keyword to the record itself, you can derive from `JsonRpcSchemaAttribute`. Call the schema name parameter `name` and pass it unchanged to the base constructor.
@@ -122,6 +144,21 @@ public sealed class SettingsAttribute(string name) : JsonRpcSchemaAttribute(name
     public bool NeedsRestart { get; set; }
 }
 ```
+
+### Refer to another property
+
+Use `IsPropertyName = true` when a keyword on a property names a property of the same record. Pass the C# name as a string, or pass an array of names. The generator writes the corresponding JSON names in the same order. It uses `[JsonPropertyName]` when present and camel case otherwise. The named properties must be public and part of the schema. They can be inherited or positional, but cannot be excluded by `[JsonIgnore]`.
+
+```csharp
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Parameter)]
+public sealed class BelongsToAttribute(
+    [JsonRpcSchemaKeyword("x-belongs-to", IsPropertyName = true)] string name) : Attribute
+{
+    public string Name { get; } = name;
+}
+```
+
+For example, if `Ssid` has `[JsonPropertyName("network-id")]`, then `[BelongsTo(nameof(Ssid))]` on `Password` adds `"x-belongs-to": "network-id"` to the schema of `Password`.
 
 ## Publish a schema
 
@@ -151,7 +188,7 @@ An update never overwrites a file with `JRPC101` or `JRPC103`. The [contract fil
 | Add a required member, or make an optional member required. | Breaking |
 | Remove a member. | Breaking, unless the last published schema marks that root member as [replaced](#replace-a-member). |
 | Mark a member as replaced, name another replacement or remove the mark. | Compatible |
-| Change a type, even to a wider numeric type. | Breaking |
+| Change a type, even to a wider numeric type, or add or remove `"writeOnly": true`. | Breaking |
 | Allow null, add an enum value or relax a limit. | Compatible |
 | Forbid null, remove or rename an enum value, or tighten a limit. | Breaking |
 | Change a default. | Compatible, but affects every file that omits that member. |

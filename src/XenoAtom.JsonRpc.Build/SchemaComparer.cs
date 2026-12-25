@@ -121,7 +121,14 @@ internal sealed class SchemaComparer
             if (wasRequired != isRequired) Add(isRequired, $"{subject} is {(isRequired ? "required and was optional" : "optional and was required")}", memberPlace);
             var hasSameType = CompareValue(path + member.Name, member.Value, newMember, memberPlace);
             if (hasSameType && wasRequired == isRequired && GetText(member.Value, "default") != GetText(newMember, "default"))
-                Add(false, $"{subject} has the default value {GetJson(newMember, "default")} and had {GetJson(member.Value, "default")}", memberPlace);
+            {
+                // A hand-edited default can contain a password, even inside a list or dictionary.
+                // The generator only writes empty collections, so there is no useful value to show in that case.
+                var change = IsWriteOnly(newMember) || newMember.TryGetProperty("items", out _) || newMember.TryGetProperty("additionalProperties", out _)
+                    ? $"{subject} has a different default value"
+                    : $"{subject} has the default value {GetJson(newMember, "default")} and had {GetJson(member.Value, "default")}";
+                Add(false, change, memberPlace);
+            }
         }
 
         foreach (var member in newMembers.EnumerateObject().Where(member => !oldMembers.TryGetProperty(member.Name, out _)))
@@ -199,6 +206,8 @@ internal sealed class SchemaComparer
         static string GetKeyword(JsonElement value, string name) => value.TryGetProperty(name, out _) ? $"'{name}' {GetJson(value, name)}" : $"no '{name}'";
     }
 
+    private static bool IsWriteOnly(JsonElement value) => value.TryGetProperty("writeOnly", out var writeOnly) && writeOnly.GetBoolean();
+
     /// <summary>Gets what a value is, with its format and without its limits.</summary>
     private static string GetType(JsonElement value, out bool canBeNull)
     {
@@ -213,6 +222,7 @@ internal sealed class SchemaComparer
 
         var name = type.GetString() ?? throw new FormatException("Expected a type name.");
         if (value.TryGetProperty("enum", out _)) name = "enum";
+        if (IsWriteOnly(value)) name = $"write-only {name}";
         return string.Join(", ", s_typeKeywords.Where(keyword => value.TryGetProperty(keyword, out _)).Select(keyword => $"{keyword} {value.GetProperty(keyword).GetString()}").Prepend(name));
     }
 

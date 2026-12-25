@@ -7,6 +7,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace XenoAtom.JsonRpc.Generators;
 
@@ -15,7 +16,7 @@ namespace XenoAtom.JsonRpc.Generators;
 /// </summary>
 /// <remarks>
 /// <see cref="TypeChecker"/> finds what JSON cannot have. This class finds what a schema needs beyond that: a description and a default value of each member, limits, and types that a person can edit as text.
-/// Comments and initial values are only in the source, so all types must be in the project.
+/// Records and enums must be in the project so the generator can read their comments and initial values. A type with <c>[JsonRpcSchemaString]</c> needs only its attributes.
 /// </remarks>
 internal sealed class SchemaParser
 {
@@ -68,6 +69,12 @@ internal sealed class SchemaParser
             return new SchemaResult(null, _diagnostics.ToArray());
         }
 
+        if (Attributes.Find(_record, "JsonRpcSchemaStringAttribute") is not null)
+        {
+            ReportRecord("the root must be a JSON object, not a string");
+            return new SchemaResult(null, _diagnostics.ToArray());
+        }
+
         _types.Check(_record.WithNullableAnnotation(NullableAnnotation.NotAnnotated), _record);
         var root = ParseObject(_record, _record, level: 1);
         new ContextChecker(_compilation, "schema", _name, _attribute, _diagnostics).Check([_record], _types.HasEnumWithoutConverter);
@@ -90,8 +97,12 @@ internal sealed class SchemaParser
 
     private void ReportDefault(IPropertySymbol property, string reason) => _diagnostics.Report(Diagnostics.InvalidDefault, property, property.Name, reason);
 
-    private void ReportLimit(AttributeData attribute, ISymbol owner, string reason) =>
-        _diagnostics.Report(Diagnostics.InvalidLimit, Attributes.GetLocation(attribute) ?? owner.Locations.FirstOrDefault(static location => location.IsInSource), GetShortName(attribute), owner.Name, reason);
+    private void ReportLimit(AttributeData attribute, ISymbol owner, string reason)
+    {
+        var location = Attributes.GetLocation(attribute);
+        if (location?.SourceTree is not { } tree || !_compilation.ContainsSyntaxTree(tree)) location = owner.Locations.FirstOrDefault(static item => item.IsInSource);
+        _diagnostics.Report(Diagnostics.InvalidLimit, location, GetShortName(attribute), owner.Name, reason);
+    }
 
     private static string GetShortName(AttributeData attribute)
     {
@@ -136,7 +147,7 @@ internal sealed class SchemaParser
         foreach (var model in definition.Properties)
         {
             _cancellationToken.ThrowIfCancellationRequested();
-            if (ParseProperty(properties, model, level) is { } value) node.Members.Add(new SchemaMember(model.JsonName, value, model.IsRequired));
+            if (ParseProperty(definition, properties, model, level) is { } value) node.Members.Add(new SchemaMember(model.JsonName, value, model.IsRequired));
         }
 
         return node;
@@ -144,13 +155,13 @@ internal sealed class SchemaParser
 
     private void ReportDescription(ISymbol symbol, string name) => _diagnostics.Report(Diagnostics.MissingDescription, symbol, name, _name);
 
-    private SchemaNode? ParseProperty(List<IPropertySymbol> properties, PropertyModel model, int level)
+    private SchemaNode? ParseProperty(TypeDefinition record, List<IPropertySymbol> properties, PropertyModel model, int level)
     {
         var property = properties.First(property => property.Name == model.Name);
         if (model.Documentation.Length == 0) ReportDescription(property, property.Name);
         if (ParseType(property.Type, model.Type, property, model.Documentation, level) is not { } node) return null;
 
-        var syntax = property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken);
+        var syntax = (property.PartialImplementationPart ?? property).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(_cancellationToken);
         if (syntax is PropertyDeclarationSyntax declaration && (declaration.ExpressionBody is not null ||
             declaration.AccessorList?.Accessors.Any(static accessor => accessor.Body is not null || accessor.ExpressionBody is not null) == true))
         {
@@ -159,7 +170,7 @@ internal sealed class SchemaParser
         }
 
         var parameter = GetParameter(property);
-        ReadAttributes(node, property, GetSchemaAttributes(property, parameter), level == 1 ? properties : null);
+        ReadAttributes(node, property, GetSchemaAttributes(property, parameter), level == 1 ? properties : null, record);
         if (model.IsRequired)
         {
             if (level == 1) ReportDefault(property, $"it is required, but the root record '{_record.Name}' must accept an empty JSON object");
@@ -185,7 +196,15 @@ internal sealed class SchemaParser
         switch (reference.Shape)
         {
             case <= TypeShape.String:
-                return new SchemaNode(reference.Shape) { CanBeNull = reference.CanBeNull, Description = description };
+                var simple = new SchemaNode(reference.Shape) { CanBeNull = reference.CanBeNull, Description = description };
+                var valueType = GetValueType(type);
+                if (reference.Shape == TypeShape.String && Attributes.Find(valueType, "JsonRpcSchemaStringAttribute") is { } text)
+                {
+                    simple.IsWriteOnly = Attributes.GetProperty(text, "IsWriteOnly") is true;
+                    ReadAttributes(simple, property, GetSchemaAttributes(valueType));
+                }
+
+                return simple;
 
             case TypeShape.Enum:
                 return ParseEnum(type, reference, property, description);
@@ -253,6 +272,14 @@ internal sealed class SchemaParser
         problem = "";
         var type = GetValueType(propertyType);
         object? value = parameter is { HasExplicitDefaultValue: true } ? parameter.ExplicitDefaultValue : null;
+        if (node.Shape == TypeShape.String && type.SpecialType != SpecialType.System_String)
+        {
+            // Check the result of the conversion, not the constant passed to it. Never quote a possible password.
+            if (node.CanBeNull && value is null && (expression is null || IsNullInitializer(expression))) return "null";
+            problem = "an optional member with [JsonRpcSchemaString] must allow null and default to null";
+            return null;
+        }
+
         if (expression is not null)
         {
             while (expression is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression) expression = suppression.Operand;
@@ -294,6 +321,16 @@ internal sealed class SchemaParser
         }
 
         return json is null ? null : CheckLimits(node, json, value as string, out problem);
+    }
+
+    private bool IsNullInitializer(ExpressionSyntax expression)
+    {
+        var model = _compilation.GetSemanticModel(expression.SyntaxTree);
+        if (expression.Parent is not EqualsValueClauseSyntax clause || model.GetOperation(clause, _cancellationToken) is not IPropertyInitializerOperation initializer) return false;
+
+        // A nullable struct's default is null but does not have a constant value in Roslyn.
+        return initializer.Value is { ConstantValue: { HasValue: true, Value: null } } or IDefaultValueOperation ||
+            initializer.Value.Syntax.IsKind(SyntaxKind.DefaultLiteralExpression);
     }
 
     /// <summary>Gets the JSON name of a value of an enum, also when the constant has another type, such as 0.</summary>
@@ -372,10 +409,10 @@ internal sealed class SchemaParser
     }
 
     /// <summary>
-    /// Reads the attributes of a property, or of the record itself.
+    /// Reads the attributes of a property or type. Only a property can name a member of its record.
     /// Only a property of the root record has a list of possible replacements.
     /// </summary>
-    private void ReadAttributes(SchemaNode node, ISymbol owner, IEnumerable<AttributeData> attributes, List<IPropertySymbol>? rootProperties = null)
+    private void ReadAttributes(SchemaNode node, ISymbol owner, IEnumerable<AttributeData> attributes, List<IPropertySymbol>? rootProperties = null, TypeDefinition? record = null)
     {
         // A limit of a list counts for each of its values
         var value = node.Shape == TypeShape.List ? node.Element! : node;
@@ -394,7 +431,7 @@ internal sealed class SchemaParser
                 else ReportLimit(attribute, owner, "only [Range], [StringLength] and [MaxCount] are supported");
             }
 
-            ReadKeywords(attribute, owner, node, value);
+            ReadKeywords(attribute, owner, node, value, record);
         }
     }
 
@@ -520,7 +557,7 @@ internal sealed class SchemaParser
         : decimal.Parse(first, NumberStyles.Float, CultureInfo.InvariantCulture).CompareTo(decimal.Parse(second, NumberStyles.Float, CultureInfo.InvariantCulture));
 
     /// <summary>Reads the parameters and properties of an attribute with a <c>[JsonRpcSchemaKeyword]</c>.</summary>
-    private void ReadKeywords(AttributeData attribute, ISymbol owner, SchemaNode node, SchemaNode value)
+    private void ReadKeywords(AttributeData attribute, ISymbol owner, SchemaNode node, SchemaNode value, TypeDefinition? record)
     {
         var keywords = new List<(string Key, SchemaNode Node, string Json)>();
         var parameters = attribute.AttributeConstructor!.Parameters;
@@ -543,7 +580,7 @@ internal sealed class SchemaParser
 
         void Read(ISymbol member, TypedConstant constant)
         {
-            if (constant.Kind == TypedConstantKind.Error || member.GetAttributes().FirstOrDefault(static item => Attributes.Is(item.AttributeClass, Attributes.Library, "JsonRpcSchemaKeywordAttribute")) is not { } keyword) return;
+            if (constant.Kind == TypedConstantKind.Error || Attributes.Find(member, "JsonRpcSchemaKeywordAttribute") is not { } keyword) return;
             var key = Attributes.GetArgument(keyword, 0) as string;
             if (!IsKeyword(key))
             {
@@ -562,8 +599,39 @@ internal sealed class SchemaParser
                 // A named argument can override a constructor argument, but only on the same node.
                 var destination = target == 1 ? value : node;
                 keywords.RemoveAll(item => item.Key == key && item.Node == destination);
-                if (!constant.IsNull && Attributes.GetValue(constant) is not false)
-                    keywords.Add((key!, destination, Literals.ToJson(constant)));
+                if (constant.IsNull) return;
+                var isPropertyName = Attributes.GetProperty(keyword, "IsPropertyName") is true;
+                if (!isPropertyName && Attributes.GetValue(constant) is false) return;
+                var json = isPropertyName ? GetPropertyNames(constant) : Literals.ToJson(constant);
+                if (json is not null) keywords.Add((key!, destination, json));
+            }
+        }
+
+        string? GetPropertyNames(TypedConstant constant)
+        {
+            if (record is null)
+            {
+                ReportLimit(attribute, owner, "apply this keyword to a property or its positional parameter");
+                return null;
+            }
+
+            const string invalidValue = "the value must be a string or an array of strings";
+            if (constant.Kind != TypedConstantKind.Array) return GetName(constant);
+            if (constant.Type is not IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_String })
+            {
+                ReportLimit(attribute, owner, invalidValue);
+                return null;
+            }
+
+            var names = constant.Values.Select(GetName).ToArray();
+            return Array.IndexOf(names, null) < 0 ? $"[{string.Join(",", names)}]" : null;
+
+            string? GetName(TypedConstant item)
+            {
+                if (Attributes.GetValue(item) is not string name) ReportLimit(attribute, owner, invalidValue);
+                else if (record.Properties.FirstOrDefault(property => property.Name == name) is { } target) return Literals.ToJson(target.JsonName);
+                else ReportLimit(attribute, owner, $"'{name}' is not the C# name of a public property in the schema of '{record.Name}'");
+                return null;
             }
         }
     }

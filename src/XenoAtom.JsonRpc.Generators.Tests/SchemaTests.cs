@@ -295,6 +295,121 @@ public sealed class SchemaTests
             """));
     }
 
+    /// <summary>These types and their attributes can come from another project.</summary>
+    internal const string Secrets = """
+        public sealed class MarkAttribute([JsonRpcSchemaKeyword("x-secret")] bool isSecret) : Attribute { public bool IsSecret => isSecret; }
+        public sealed class BelongsToAttribute([JsonRpcSchemaKeyword("x-belongs-to", IsPropertyName = true)] params string[] names) : Attribute { public string[] Names => names; }
+
+        [JsonRpcSchemaString(IsWriteOnly = true), Mark(true), JsonConverter(typeof(SecretConverter))]
+        public sealed class Secret { public string Text { get; init; } = ""; public object? Other => null; }
+
+        [JsonRpcSchemaString, JsonConverter(typeof(ColorConverter))]
+        public readonly struct Color;
+
+        public sealed class SecretConverter : JsonConverter<Secret>
+        {
+            public override Secret? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => new() { Text = reader.GetString()! };
+            public override void Write(Utf8JsonWriter writer, Secret value, JsonSerializerOptions options) => writer.WriteStringValue("(secret)");
+        }
+
+        public sealed class ColorConverter : JsonConverter<Color>
+        {
+            public override Color Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => default;
+            public override void Write(Utf8JsonWriter writer, Color value, JsonSerializerOptions options) => writer.WriteStringValue("red");
+        }
+        """;
+
+    [TestMethod]
+    [DataRow("public Secret? X { get; init; }", """{"type":["string","null"],"default":null,"writeOnly":true,"x-secret":true}""")]
+    [DataRow("[StringLength(63, MinimumLength = 8), TextFormat(TextFormat.Address)] public Secret? X { get; init; } = null;", """{"type":["string","null"],"minLength":8,"maxLength":63,"default":null,"writeOnly":true,"x-secret":true,"x-format":"Address"}""")]
+    [DataRow("public Color? X { get; init; } = null;", """{"type":["string","null"],"default":null}""")]
+    [DataRow("public Color? X { get; init; } = default(Color?);", """{"type":["string","null"],"default":null}""")]
+    [DataRow("public Color? X { get; init; } = default!;", """{"type":["string","null"],"default":null}""")]
+    [DataRow("public Color? X { get; init; } = default;", """{"type":["string","null"],"default":null}""")]
+    [DataRow("[MaxCount(2)] public Color[] X { get; init; } = [];", """{"type":"array","maxItems":2,"items":{"type":"string"},"default":[]}""")]
+    [DataRow("[StringLength(8)] public Secret[] X { get; init; } = [];", """{"type":"array","items":{"type":"string","maxLength":8,"writeOnly":true,"x-secret":true},"default":[]}""")]
+    [DataRow("[BelongsTo(nameof(X))] public int X { get; init; }", """{"type":"integer","format":"int32","minimum":-2147483648,"maximum":2147483647,"default":0,"x-belongs-to":["x"]}""")]
+    public void SchemaString(string property, string expected) => Assert.AreEqual(expected, DescribeProperty(property, Secrets));
+
+    [TestMethod]
+    public void SchemaStringWithConverterFactory()
+    {
+        var types = Secrets.Replace("typeof(ColorConverter)", "typeof(ColorFactory)") + """
+            public sealed class ColorFactory : JsonConverterFactory
+            {
+                public override bool CanConvert(Type type) => type == typeof(Color);
+                public override JsonConverter CreateConverter(Type type, JsonSerializerOptions options) => new ColorConverter();
+            }
+            """;
+        Assert.AreEqual("""{"type":["string","null"],"default":null}""", DescribeProperty("public Color? X { get; init; }", types));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SchemaStringsFromAnotherProject(bool isSource)
+    {
+        var library = isSource ? GeneratorHost.Compile(Secrets).WithAssemblyName("Library").ToMetadataReference() : GeneratorHost.CompileLibrary(Secrets);
+        var compilation = GeneratorHost.Compile(Attributes, Usings + """
+            /// <summary>The settings.</summary>
+            [Settings("test", Risk.None, Json = typeof(SettingsJson))]
+            public sealed record Settings
+            {
+                /// <summary>The networks.</summary>
+                public Dictionary<string, Network> Networks { get; init; } = [];
+            }
+            /// <summary>A network.</summary>
+            public sealed record Network
+            {
+                /// <summary>The name.</summary>
+                [JsonPropertyName("ssid")] public required string Name { get; init; }
+                /// <summary>The kind.</summary>
+                public string UsedKind { get; init; } = "";
+                /// <summary>The password.</summary>
+                [BelongsTo(nameof(Name), nameof(UsedKind))] public Secret? Password { get; init; }
+                /// <summary>The key.</summary>
+                public required Secret Key { get; init; }
+                /// <summary>The color.</summary>
+                public Color? Color { get; init; }
+            }
+            """, Context()).AddReferences(library);
+        GeneratorHost.GenerateValid(compilation);
+        var result = GeneratorHost.CreateDriver().RunGenerators(compilation).GetRunResult().Results[0];
+        using var document = JsonDocument.Parse(((SchemaModel)result.TrackedSteps[JsonRpcGenerator.SchemaStep].Single().Outputs.Single().Value).Json);
+        var entry = document.RootElement.GetProperty("properties").GetProperty("networks").GetProperty("additionalProperties");
+        Assert.AreEqual("""{"description":"The password.","type":["string","null"],"default":null,"writeOnly":true,"x-secret":true,"x-belongs-to":["ssid","usedKind"]}""", JsonSerializer.Serialize(entry.GetProperty("properties").GetProperty("password"), s_readable));
+        CollectionAssert.AreEqual(new[] { "ssid", "key" }, entry.GetProperty("required").EnumerateArray().Select(static item => item.GetString()).ToArray());
+        Assert.AreEqual("""{"description":"The key.","type":"string","writeOnly":true,"x-secret":true}""", JsonSerializer.Serialize(entry.GetProperty("properties").GetProperty("key"), s_readable));
+        Assert.AreEqual("""{"description":"The color.","type":["string","null"],"default":null}""", JsonSerializer.Serialize(entry.GetProperty("properties").GetProperty("color")));
+    }
+
+    [TestMethod]
+    public void PositionalStringNamesAnInheritedProperty()
+    {
+        using var document = JsonDocument.Parse(Describe(Secrets, """
+            public sealed class LinkAttribute : Attribute
+            {
+                [JsonRpcSchemaKeyword("x-link", IsPropertyName = true)] public string? Name { get; set; }
+            }
+            public record Base
+            {
+                /// <summary>The network name.</summary>
+                [JsonPropertyName("network-id")] public string? Ssid { get; init; }
+            }
+            [JsonRpcSchema("test", Json = typeof(SettingsJson))]
+            public sealed partial record Settings : Base;
+            """, Usings + """
+            /// <summary>The settings.</summary>
+            /// <param name="Password">The password.</param>
+            public partial record Settings([Link(Name = nameof(Base.Ssid)), StringLength(63)] Secret? Password = null);
+            """, Context()));
+        var password = document.RootElement.GetProperty("properties").GetProperty("password");
+        Assert.AreEqual("network-id", password.GetProperty("x-link").GetString());
+        Assert.IsTrue(password.GetProperty("writeOnly").GetBoolean());
+        Assert.AreEqual(63, password.GetProperty("maxLength").GetInt32());
+        Assert.AreEqual(JsonValueKind.Null, password.GetProperty("default").ValueKind);
+    }
+
     /// <summary>The attributes of a positional record are those of its parameters, and so are its comments and default values.</summary>
     [TestMethod]
     public void PositionalRecord()

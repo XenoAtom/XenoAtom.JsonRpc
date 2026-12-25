@@ -81,6 +81,8 @@ public sealed class IncrementalTests
             [ReplacedBy(nameof(Size))] public int Length { get; init; }
             /// <summary>The names.</summary>
             [MaxCount(4), TextFormat(TextFormat.Address), System.ComponentModel.DataAnnotations.StringLength(9, MinimumLength = 1)] public string[] Names { get; init; } = [];
+            /// <summary>The password.</summary>
+            [BelongsTo(nameof(Names))] public Secret? Password { get; init; } = null;
             /// <summary>The alarms.</summary>
             public Dictionary<string, Alarm> Alarms { get; init; } = [];
         }
@@ -90,7 +92,7 @@ public sealed class IncrementalTests
         public enum Tone { /** <summary>Low.</summary> */ Low, /** <summary>High.</summary> */ High }
         """;
 
-    private static readonly string s_settingsContext = SchemaTests.Attributes + SchemaTests.Context();
+    private static readonly string s_settingsContext = SchemaTests.Attributes + SchemaTests.Secrets + SchemaTests.Context();
 
     private const string Other = "public class Other { public int Method() { return 1; } }";
 
@@ -214,6 +216,8 @@ public sealed class IncrementalTests
     [DataRow("Range(1, 9)", "Range(1, 8)")]
     [DataRow("nameof(Size)", "nameof(Names)")]
     [DataRow("Risk.Reboots", "Risk.None")]
+    [DataRow("IsWriteOnly = true", "IsWriteOnly = false")]
+    [DataRow("IsPropertyName = true", "IsPropertyName = false")]
     [DataRow("\"x-risk\"", "\"x-danger\"")]
     [DataRow("string Time", "string Time = \"\"")]
     public void EditOfARecordUpdatesOnlyItsSchema(string text, string replacement)

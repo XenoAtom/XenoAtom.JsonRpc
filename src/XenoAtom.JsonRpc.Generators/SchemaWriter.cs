@@ -92,6 +92,7 @@ internal static class SchemaWriter
             json.Write(ReplacedBy, Literals.ToJson(replacement));
         }
 
+        if (node.IsWriteOnly) json.Write("writeOnly", "true");
         foreach (var (key, value) in node.Keywords) json.Write(key, value);
     }
 
