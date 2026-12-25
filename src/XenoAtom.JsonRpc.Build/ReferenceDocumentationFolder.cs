@@ -41,7 +41,7 @@ internal sealed class ReferenceDocumentationFolder(string folder, Action<string>
             {
                 // Another build can write the file just now. The copy of the last build is better than nothing.
                 log($"Cannot copy '{source}': {exception.Message}");
-                if (!File.Exists(copy)) continue;
+                if (!CanRead(copy)) continue;
             }
 
             result.Add((copy, name));
@@ -50,11 +50,35 @@ internal sealed class ReferenceDocumentationFolder(string folder, Action<string>
         return result;
     }
 
+    private static bool CanRead(string copy)
+    {
+        try
+        {
+            using var stream = File.OpenRead(copy);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private void CopyFile(string source, string copy)
     {
         var content = File.ReadAllBytes(source);
         if (File.Exists(copy) && content.AsSpan().SequenceEqual(File.ReadAllBytes(copy))) return;
         Directory.CreateDirectory(folder);
-        File.WriteAllBytes(copy, content);
+        // A design-time build can update the copy while another compiler still reads it.
+        var temporary = Path.Combine(folder, Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllBytes(temporary, content);
+            if (File.Exists(copy)) File.Replace(temporary, copy, null);
+            else File.Move(temporary, copy);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
     }
 }

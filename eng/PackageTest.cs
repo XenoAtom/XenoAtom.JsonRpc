@@ -84,7 +84,11 @@ internal sealed class ServicePart(string root, string[] frameworks) : Part(root,
 
         Step("Design-time build");
         Build(true, "-p:DesignTimeBuild=true", "-p:SkipCompilerExecution=true", "-p:ProvideCommandLineArgs=true", "-p:TargetFramework=" + Frameworks[0], "-t:Compile");
-        Check(Outputs().All(static path => !File.Exists(path)), "a design-time build writes nothing");
+        Check(Outputs().All(static path => !File.Exists(path)), "a design-time build writes no contracts");
+        var copy = Path.Combine(Project, "obj", "Release", Frameworks[0], "jsonrpc.references", "XenoAtom.JsonRpc.xmldoc");
+        Check(File.Exists(copy), "the compiler has the reference documentation");
+        Build(true, "-t:Clean");
+        Check(!File.Exists(copy), "clean removes even a design-time copy");
 
         Step("First build");
         Build(true);
@@ -93,7 +97,7 @@ internal sealed class ServicePart(string root, string[] frameworks) : Part(root,
 
         Step("Second build");
         var times = GetTimes();
-        Check(times.Length == 2 * Frameworks.Length, "there are stamps");
+        Check(times.Count(static item => Path.GetFileName(item.Item1) == "jsonrpc.stamp") == Frameworks.Length, "there are stamps");
         Build(true);
         Check(times.SequenceEqual(GetTimes()), "it does nothing");
 
@@ -334,11 +338,13 @@ internal sealed class DescriptionPart(string root, string[] frameworks) : Part(r
             Task<Near.State> GetNearAsync(CancellationToken cancellationToken);
 
             /// <summary>Gets the second state.</summary>
+            /// <param name="framing">How messages end.</param>
             /// <returns>The second state.</returns>
-            Task<Far.State> GetFarAsync(CancellationToken cancellationToken);
+            Task<Far.State> GetFarAsync(JsonRpcFraming framing, CancellationToken cancellationToken);
         }
 
         [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+        [JsonSerializable(typeof(JsonRpcFraming))]
         [JsonSerializable(typeof(Near.State), TypeInfoPropertyName = "NearState"), JsonSerializable(typeof(Far.State), TypeInfoPropertyName = "FarState")]
         [JsonSerializable(typeof(Near.Kind), TypeInfoPropertyName = "NearKind"), JsonSerializable(typeof(Far.Kind), TypeInfoPropertyName = "FarKind")]
         public sealed partial class ClockJson : JsonSerializerContext;
@@ -364,14 +370,14 @@ internal sealed class DescriptionPart(string root, string[] frameworks) : Part(r
                 if (!published.Contains(text, StringComparison.Ordinal)) Check(false, $"the document has '{text}'");
         }
 
-        Check(true, "the document has those of a project and of a package, and nothing is missing");
+        Check(published.Contains("One message on each line.", StringComparison.Ordinal), "even the package of the generator can supply a type");
 
         Step("Changes of the referenced project");
         Build(true); // Runs once more, because the published file is new
         var times = GetAssemblyTimes();
-        WriteLibrary(near, Library.Replace("Create() => Kind.One", "Create() => (Kind)0"));
+        WriteLibrary(near, Library.Replace("Create() => Kind.One", "Create() => (Kind)1"));
         Build(true);
-        Check(times.SequenceEqual(GetAssemblyTimes()), "one without another description compiles nothing again here");
+        Check(times.Length == Frameworks.Length && times.SequenceEqual(GetAssemblyTimes()), "unchanged descriptions do not recompile the service");
         WriteLibrary(near, Library.Replace("The NAME size.", "The new size."));
         Build(true);
         Check(GetDocuments().All(static document => document.Contains("The new size.", StringComparison.Ordinal)), "another description is in the document");
@@ -391,7 +397,7 @@ internal sealed class DescriptionPart(string root, string[] frameworks) : Part(r
         Check(GetDocuments().All(static document => document.Contains("The new size.", StringComparison.Ordinal)), "the next build has all of them");
 
         Step("Clean");
-        Check(GetCopies().Length == 2 * Frameworks.Length, "the copies are in obj");
+        Check(GetCopies().Length == 3 * Frameworks.Length, "the copies are in obj");
         Build(true, "-t:Clean");
         Check(GetCopies().Length == 0, "they are gone");
     }
@@ -409,9 +415,9 @@ internal sealed class DescriptionPart(string root, string[] frameworks) : Part(r
 
     private string[] GetDocuments() => [.. Frameworks.Select(framework => File.ReadAllText(Path.Combine(Project, "obj", "Release", framework, "jsonrpc", "sample.clock.openrpc.json")))];
 
-    private DateTime[] GetAssemblyTimes() => [.. Frameworks.Select(framework => File.GetLastWriteTimeUtc(Path.Combine(Project, "obj", "Release", framework, "My Service.dll")))];
+    private DateTime[] GetAssemblyTimes() => [.. Frameworks.Select(framework => Path.Combine(Project, "obj", "Release", framework, "My Service.dll")).Where(File.Exists).Select(File.GetLastWriteTimeUtc)];
 
-    /// <summary>Gets the copies of the documentation files: of the project and of the package.</summary>
+    /// <summary>Gets the copies of the documentation files of the project and both packages.</summary>
     private string[] GetCopies() => Directory.GetFiles(Path.Combine(Project, "obj"), "*.xmldoc", SearchOption.AllDirectories);
 }
 

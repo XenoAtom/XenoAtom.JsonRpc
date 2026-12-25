@@ -77,6 +77,30 @@ public sealed class ReferenceDocumentationFolderTests
     }
 
     [TestMethod]
+    public void ACompilerReadingTheCopyKeepsItsContents()
+    {
+        var assembly = Write("One.dll", "first");
+        var copy = Copy(assembly).Single().Path;
+        using var reader = new StreamReader(new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+
+        Write("One.dll", "second");
+        Assert.AreEqual(copy, Copy(assembly).Single().Path);
+        Assert.AreEqual("first", reader.ReadToEnd());
+        Assert.AreEqual("second", File.ReadAllText(copy));
+        Assert.IsEmpty(_messages);
+    }
+
+    [TestMethod]
+    public void UnreadableCopyIsNotGivenToTheCompiler()
+    {
+        var assembly = Write("One.dll", "first");
+        var copy = Copy(assembly).Single().Path;
+        using var locked = new FileStream(copy, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.IsEmpty(Copy(assembly));
+        Assert.HasCount(1, _messages);
+    }
+
+    [TestMethod]
     public void FileThatAnotherProcessWrites()
     {
         var (first, second) = (Write("One.dll", "1"), Write("Two.dll", "2"));
