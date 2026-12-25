@@ -61,18 +61,8 @@ internal sealed record ContractModel
     }
 
     /// <summary>Takes the descriptions that are only in documentation files of references.</summary>
-    public ContractModel FillDescriptions(EquatableArray<(DescriptionSource Source, string Text)> descriptions)
-    {
-        if (descriptions.Count == 0) return this;
-        var texts = new Dictionary<DescriptionSource, string>();
-        foreach (var (source, text) in descriptions)
-        {
-            // Two references can have the same name. The first one wins.
-            if (!texts.ContainsKey(source)) texts.Add(source, text);
-        }
-
-        return ReplaceDescriptions(description => description.Fill(texts));
-    }
+    public ContractModel FillDescriptions(IReadOnlyDictionary<DescriptionSource, string> texts) =>
+        texts.Count == 0 ? this : ReplaceDescriptions(description => description.Fill(texts));
 
     private ContractModel ReplaceDescriptions(Func<Description, Description> replace)
     {

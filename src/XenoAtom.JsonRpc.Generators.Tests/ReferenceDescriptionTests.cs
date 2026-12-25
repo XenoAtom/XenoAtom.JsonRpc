@@ -269,9 +269,11 @@ public sealed class ReferenceDescriptionTests
             library = MetadataReference.CreateFromImage(stream.ToArray(), documentation: new IdeDocumentation(s_documentation));
         }
 
-        var actual = OpenRpcTests.Describe(GeneratorHost.Compile(Contract).AddReferences(library));
+        var stale = File(s_documentation.Replace("The kind.", "The old kind.").Replace("Moves it.", "Moved it."));
+        var actual = OpenRpcTests.Describe(GeneratorHost.Compile(Contract).AddReferences(library), stale);
 
         Assert.AreEqual(OpenRpcTests.Describe(Contract, Library).Json, actual.Json);
+        if (isSource) Assert.AreEqual(0, stale.Reads);
     }
 
     /// <summary>What a file does not have is missing in the document, and nothing else happens.</summary>

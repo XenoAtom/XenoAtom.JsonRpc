@@ -53,10 +53,12 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
             .Select(static (value, _) => (File: value.Left, Assembly: ReferenceDocumentation.GetAssembly(value.Left, value.Right)))
             .Where(static value => value.Assembly.Length > 0)
             .Combine(descriptionSources)
-            .SelectMany(static (value, cancellationToken) => ReferenceDocumentation.Read(value.Left.File, value.Left.Assembly, value.Right, cancellationToken))
+            .Select(static (value, _) => (value.Left.File, Sources: ReferenceDocumentation.ForAssembly(value.Right, value.Left.Assembly)))
+            .SelectMany(static (value, cancellationToken) => ReferenceDocumentation.Read(value.File, value.Sources, cancellationToken))
             .Collect()
             .Select(static (descriptions, _) => descriptions.ToEquatableArray())
-            .WithTrackingName(DescriptionStep);
+            .WithTrackingName(DescriptionStep)
+            .Select(static (items, _) => ReferenceDocumentation.Index(items));
 
         var contracts = parsedContracts
             .Combine(descriptions)
@@ -112,7 +114,7 @@ public sealed class JsonRpcGenerator : IIncrementalGenerator
         var missingDescriptions = results
             .SelectMany(static (result, _) => result.MissingDescriptions)
             .Combine(descriptions)
-            .Where(static value => !value.Left.Sources.Any(source => value.Right.Any(description => description.Source == source)))
+            .Where(static value => !value.Left.Sources.Any(value.Right.ContainsKey))
             .Select(static (value, _) => value.Left.Diagnostic);
 
         // Two contracts or schemas can use the same type or the same context, and each error is reported once.

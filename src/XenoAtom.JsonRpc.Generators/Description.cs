@@ -14,7 +14,12 @@ internal sealed record Description(string Text, EquatableArray<DescriptionSource
     public static implicit operator Description(string text) => new(text);
 
     /// <summary>Gets a description with this text, or with another one when this one has none.</summary>
-    public Description Or(Description other) => Text.Length > 0 ? this : new Description(other.Text, Sources.Concat(other.Sources).ToEquatableArray());
+    public Description Or(Description other)
+    {
+        if (Text.Length > 0) return this;
+        if (Sources.Count == 0) return other;
+        return new Description(other.Text, Sources.Concat(other.Sources).ToEquatableArray());
+    }
 
     /// <summary>Takes the text of the first source that has one.</summary>
     public Description Fill(IReadOnlyDictionary<DescriptionSource, string> texts)

@@ -220,7 +220,22 @@ public sealed class IncrementalTests
         Assert.Contains("The size.", before.GeneratedSources.Single().SourceText.ToString());
         // A build says where a type without a description is used, and this place can move. The contract stays the same.
         if (isUnrelated) AssertNothingChanged(before, after);
-        AssertNothingWritten(before, after);
+        else AssertNothingWritten(before, after);
+        Assert.AreEqual(IncrementalStepRunReason.Cached, GetReasons(after, JsonRpcGenerator.DescriptionSourceStep).Single());
+        Assert.AreEqual(IncrementalStepRunReason.Cached, GetReasons(after, JsonRpcGenerator.DescriptionStep).Single());
+        Assert.AreEqual(1, file.Reads);
+    }
+
+    [TestMethod]
+    public void UsingAnotherReferenceDoesNotReadTheFirstOneAgain()
+    {
+        var file = new DocumentationFile("Library", FarDocumentation);
+        var source = FarContract.Replace("[JsonSerializable(typeof(FarState))]", "[JsonSerializable(typeof(FarState)), JsonSerializable(typeof(JsonRpcFraming))]");
+        var (before, after) = Edit(GeneratorHost.Compile(source).AddReferences(s_far), [file], "GetAsync(CancellationToken", "GetAsync(JsonRpcFraming framing, CancellationToken");
+
+        Assert.Contains("The size.", before.GeneratedSources.Single().SourceText.ToString());
+        Assert.Contains("JsonRpcFraming", after.GeneratedSources.Single().SourceText.ToString());
+        Assert.AreEqual(IncrementalStepRunReason.Modified, GetReasons(after, JsonRpcGenerator.DescriptionSourceStep).Single());
         Assert.AreEqual(1, file.Reads);
     }
 

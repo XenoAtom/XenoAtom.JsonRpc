@@ -20,6 +20,11 @@ internal static class ReferenceDocumentation
     /// <summary>Gets the name of the assembly that a file describes, or an empty text for any other additional file.</summary>
     public static string GetAssembly(AdditionalText file, AnalyzerConfigOptionsProvider options) => options.GetOptions(file).TryGetValue(AssemblyMetadata, out var assembly) ? assembly : "";
 
+    /// <summary>Keep the sources of each assembly separate so an edit that uses another assembly does not read this file again.</summary>
+    public static EquatableArray<DescriptionSource> ForAssembly(EquatableArray<DescriptionSource> sources, string assembly) =>
+        // The case of the file name can differ from that of the assembly.
+        sources.Where(source => string.Equals(source.Assembly, assembly, StringComparison.OrdinalIgnoreCase)).ToEquatableArray();
+
     /// <summary>
     /// Finds the texts of descriptions.
     /// </summary>
@@ -27,15 +32,13 @@ internal static class ReferenceDocumentation
     /// Another build can have left an old file, or half of one. So a text that is not there is no error, and a mistake only ends the reading.
     /// </remarks>
     /// <param name="file">The file.</param>
-    /// <param name="assembly">The name of its assembly.</param>
-    /// <param name="sources">The places of all descriptions, also those of other assemblies. The file is only read when it can have one of them.</param>
+    /// <param name="sources">The descriptions needed from this file.</param>
     /// <param name="cancellationToken">Ends the reading.</param>
-    public static IEnumerable<(DescriptionSource Source, string Text)> Read(AdditionalText file, string assembly, EquatableArray<DescriptionSource> sources, CancellationToken cancellationToken)
+    public static IEnumerable<(DescriptionSource Source, string Text)> Read(AdditionalText file, EquatableArray<DescriptionSource> sources, CancellationToken cancellationToken)
     {
-        // Not all file systems know upper and lower case, so the name of a file can differ from the one of the assembly
-        var missing = sources.Where(source => string.Equals(source.Assembly, assembly, StringComparison.OrdinalIgnoreCase)).GroupBy(static source => source.Id, StringComparer.Ordinal).ToDictionary(static group => group.Key, static group => group.ToArray(), StringComparer.Ordinal);
+        if (sources.Count == 0 || file.GetText(cancellationToken) is not { } text) return [];
+        var missing = sources.GroupBy(static source => source.Id, StringComparer.Ordinal).ToDictionary(static group => group.Key, static group => group.ToArray(), StringComparer.Ordinal);
         var result = new List<(DescriptionSource, string)>();
-        if (missing.Count == 0 || file.GetText(cancellationToken) is not { } text) return result;
         try
         {
             using var reader = XmlReader.Create(new StringReader(text.ToString()));
@@ -67,5 +70,17 @@ internal static class ReferenceDocumentation
         }
 
         return result;
+    }
+
+    /// <summary>Indexes the texts once for all contracts and their diagnostics. The first file with a text wins.</summary>
+    public static IReadOnlyDictionary<DescriptionSource, string> Index(EquatableArray<(DescriptionSource Source, string Text)> descriptions)
+    {
+        var texts = new Dictionary<DescriptionSource, string>();
+        foreach (var (source, text) in descriptions)
+        {
+            if (!texts.ContainsKey(source)) texts.Add(source, text);
+        }
+
+        return texts;
     }
 }
