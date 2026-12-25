@@ -189,6 +189,55 @@ public sealed class ReferenceDescriptionTests
         Assert.AreEqual("A thing with a connection.", schemas.GetProperty("IThing").GetProperty("description").GetString());
     }
 
+    [TestMethod]
+    public void InheritedRecordParameters()
+    {
+        const string library = """
+            /// <summary>The base.</summary>
+            /// <param name="Size">Inherited size.</param>
+            /// <param name="Width">Base width.</param>
+            /// <param name="Height">Base height.</param>
+            public record Base<T>(T Size, int Width, int Height)
+            {
+                public T Size { get; init; } = Size;
+                public int Width { get; init; } = Width;
+                /// <summary>Property height.</summary>
+                public int Height { get; init; } = Height;
+                /// <summary>Base value.</summary>
+                public virtual int Value { get; init; }
+            }
+            """;
+        const string source = """
+            /// <summary>The derived record.</summary>
+            /// <param name="Width">Derived width.</param>
+            /// <param name="Height">Derived height.</param>
+            public sealed record Derived(int Width, int Height) : Base<int>(1, Width, Height)
+            {
+                /// <summary>Overridden value.</summary>
+                public override int Value { get; init; }
+            }
+            /// <summary>The contract.</summary>
+            [JsonRpcContract("test", 1, Json = typeof(Json))]
+            public interface ITest
+            {
+                /// <summary>Gets a record.</summary>
+                /// <returns>The record.</returns>
+                Task<Derived> GetAsync(CancellationToken cancellationToken);
+            }
+            [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+            [JsonSerializable(typeof(Derived))]
+            public sealed partial class Json : JsonSerializerContext;
+            """;
+        var compilation = GeneratorHost.Compile(source).AddReferences(GeneratorHost.CompileLibrary(library, out var xml));
+        var json = OpenRpcTests.Describe(compilation, File(xml)).Json;
+        Assert.Contains("Inherited size.", json);
+        Assert.Contains("Derived width.", json);
+        Assert.Contains("Property height.", json);
+        Assert.Contains("Overridden value.", json);
+        Assert.IsEmpty(GeneratorHost.GetMessages(compilation, File(xml)));
+        Assert.AreEqual(OpenRpcTests.Describe(source, library).Json, json);
+    }
+
     /// <summary>The hash is only that of the contract, and a published document without the descriptions, of an older version of this library, needs nothing.</summary>
     [TestMethod]
     public void DescriptionsChangeNoContract()

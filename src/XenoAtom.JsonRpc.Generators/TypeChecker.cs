@@ -333,9 +333,10 @@ internal sealed class TypeChecker(Compilation compilation, string contract, int 
             var name = Attributes.GetJsonName(property);
             if (!names.Add(name)) diagnostics.Report(Diagnostics.DuplicateJsonName, property, type.ToDisplayString(), name);
             if (CheckProperty(property, parameter, constructor) is not { } model) continue;
-            var summary = GetSummary(property).Or(documentation.GetParameter(property.Name)); // Of a record
-            if (summary.Text.Length == 0 && IsSchema && !SymbolEqualityComparer.Default.Equals(type, property.ContainingType))
-                summary = Documentation.Of(property.ContainingType, cancellationToken).GetParameter(property.Name);
+            var summary = GetSummary(property);
+            if (summary.Text.Length == 0) summary = summary.Or(documentation.GetParameter(property.Name));
+            if (summary.Text.Length == 0 && !SymbolEqualityComparer.Default.Equals(type, property.ContainingType))
+                summary = summary.Or(Documentation.Of(property.ContainingType, cancellationToken).GetParameter(property.Name));
             models.Add(model with { Name = property.Name, JsonName = name, Documentation = Describe(summary, property) });
         }
 
