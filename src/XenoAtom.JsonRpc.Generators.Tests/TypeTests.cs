@@ -276,7 +276,7 @@ public sealed class TypeTests
     }
 
     private static Diagnostic[] GetErrorsWithOldJson(string source) =>
-        [.. GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics.Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)];
+        [.. GeneratorHost.CreateDriver().RunGenerators(GeneratorHost.CompileWithOldJson(source)).GetRunResult().Diagnostics.Where(static diagnostic => diagnostic.Severity >= DiagnosticSeverity.Warning)];
 
     [TestMethod]
     [DataRow("[JsonDerivedType(typeof(Text), \"text\")] public class {|JRPC005:Part|}; public sealed class Text : Part;", "must be abstract")]

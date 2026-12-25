@@ -131,7 +131,9 @@ internal static partial class GeneratorHost
     /// <returns>The messages of the errors, in the order of the marks.</returns>
     public static string[] ExpectErrors(params string[] sources) => ExpectErrors([], sources);
 
-    public static string[] ExpectErrors(MetadataReference[] references, params string[] sources)
+    public static string[] ExpectErrors(MetadataReference[] references, params string[] sources) => ExpectErrors(references, [], sources);
+
+    public static string[] ExpectErrors(MetadataReference[] references, DocumentationFile[] documentation, params string[] sources)
     {
         var expected = new List<string>();
         var clean = new string[sources.Length];
@@ -141,7 +143,7 @@ internal static partial class GeneratorHost
             clean[i] = Mark.Replace(sources[i], "${text}");
         }
 
-        var (_, diagnostics, files) = Generate(Compile(clean).AddReferences(references));
+        var (_, diagnostics, files) = Generate(Compile(clean).AddReferences(references), documentation);
         var actual = diagnostics.OrderBy(static diagnostic => diagnostic.Location.GetLineSpan().Path, StringComparer.Ordinal).ThenBy(static diagnostic => diagnostic.Location.SourceSpan.Start).ThenBy(static diagnostic => diagnostic.GetMessage(), StringComparer.Ordinal).ToArray();
         CollectionAssert.AreEqual(expected, actual.Select(diagnostic => Describe(diagnostic, clean)).ToArray(), string.Join("\n", diagnostics.Select(static diagnostic => diagnostic.ToString())));
         Assert.IsEmpty(files);
